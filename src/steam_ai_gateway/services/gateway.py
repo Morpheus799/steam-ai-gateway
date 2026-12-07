@@ -10,6 +10,7 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from steam_ai_gateway.clients.llm import LLMRouterService
+from steam_ai_gateway.clients.providers import FORBIDDEN_EXTRA_HEADERS, RESERVED_LLM_KWARGS
 from steam_ai_gateway.core.config import Settings
 from steam_ai_gateway.core.exceptions import (
     ForbiddenError,
@@ -28,6 +29,7 @@ from steam_ai_gateway.plugins_core.contracts import (
     NullSessionStore,
     PluginContext,
     PluginManifest,
+    ReasoningEffort,
     SessionStoreProtocol,
 )
 from steam_ai_gateway.plugins_core.registry import PluginRegistry
@@ -235,76 +237,112 @@ class ScopedLLMClient:
                 completion_tokens=completion_tokens,
             )
 
-    async def complete(
-        self,
-        slot: str,
-        messages: list[ChatMessage],
+    @staticmethod
+    def _validate_passthrough_params(
         *,
-        player_input: str = "",
-    ) -> LLMResult:
-        binding, image_count, audio_count, reserved_micro = await self._prepare_call(
-            slot=slot,
-            messages=messages,
-            player_input=player_input,
-            stream=False,
-        )
-        t0 = time.perf_counter()
-        try:
-            try:
-                output = await self._llm_router.complete(
-                    model_alias=binding.model_alias,
-                    messages=messages,
-                    temperature=binding.temperature,
-                    max_tokens=binding.max_tokens,
-                    response_schema=binding.response_schema,
+        response_format: dict[str, Any] | None,
+        reasoning_effort: ReasoningEffort | None,
+        extra_body: dict[str, Any] | None,
+        extra_headers: dict[str, str] | None,
+        llm_kwargs: dict[str, Any],
+    ) -> dict[str, Any]:
+        for key in llm_kwargs:
+            if key in RESERVED_LLM_KWARGS:
+                raise GatewayError(
+                    status_code=400,
+                    code="INVALID_LLM_PARAMETER",
+                    message=(
+                        f"LLM parameter '{key}' is managed by the gateway and cannot be overridden"
+                    ),
                 )
-            except UpstreamError:
-                latency_ms = int((time.perf_counter() - t0) * 1000)
-                await self._usage_repo.record_usage(
-                    request_id=self._request_id,
-                    player_id=self._player.id,
+        if extra_body is not None:
+            for key in extra_body:
+                if key in {"model", "messages", "stream", "max_tokens", "max_completion_tokens"}:
+                    raise GatewayError(
+                        status_code=400,
+                        code="INVALID_LLM_PARAMETER",
+                        message=(
+                            f"extra_body field '{key}' is managed by the gateway "
+                            "and cannot be overridden"
+                        ),
+                    )
+        if extra_headers is not None:
+            for header_name in extra_headers:
+                if header_name.strip().lower() in FORBIDDEN_EXTRA_HEADERS:
+                    raise GatewayError(
+                        status_code=400,
+                        code="INVALID_LLM_PARAMETER",
+                        message=(
+                            f"HTTP header '{header_name}' is managed by the gateway "
+                            "and cannot be overridden"
+                        ),
+                    )
+
+        router_extras: dict[str, Any] = {}
+        if response_format is not None:
+            router_extras["response_format"] = response_format
+        if reasoning_effort is not None:
+            router_extras["reasoning_effort"] = reasoning_effort
+        if extra_body is not None:
+            router_extras["extra_body"] = extra_body
+        if extra_headers is not None:
+            router_extras["extra_headers"] = extra_headers
+        if llm_kwargs:
+            router_extras["llm_kwargs"] = llm_kwargs
+        return router_extras
+
+    async def _record_usage(
+        self,
+        *,
+        slot: str,
+        model_alias: str,
+        channel_name: str | None,
+        status: str,
+        prompt_tokens: int,
+        completion_tokens: int,
+        cost_usd: Decimal,
+        latency_ms: int,
+        ttft_ms: int | None = None,
+    ) -> None:
+        await self._usage_repo.record_usage(
+            request_id=self._request_id,
+            player_id=self._player.id,
+            app_id=self._player.app_id,
+            steam_id=self._player.steam_id,
+            plugin_name=self._config.plugin_name,
+            slot_name=slot,
+            model_alias=model_alias,
+            channel_name=channel_name,
+            status=status,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            cost_usd=cost_usd,
+            latency_ms=latency_ms,
+            ttft_ms=ttft_ms,
+        )
+
+    async def _release_quota(self, reserved_micro: int) -> None:
+        if reserved_micro > 0:
+            await asyncio.shield(
+                self._quota_service.release(
                     app_id=self._player.app_id,
                     steam_id=self._player.steam_id,
-                    plugin_name=self._config.plugin_name,
-                    slot_name=slot,
-                    model_alias=binding.model_alias,
-                    channel_name=None,
-                    status="upstream_error",
-                    prompt_tokens=0,
-                    completion_tokens=0,
-                    cost_usd=Decimal("0"),
-                    latency_ms=latency_ms,
+                    reserved_micro=reserved_micro,
                 )
-                raise
-
-            latency_ms = int((time.perf_counter() - t0) * 1000)
-            await self._usage_repo.record_usage(
-                request_id=self._request_id,
-                player_id=self._player.id,
-                app_id=self._player.app_id,
-                steam_id=self._player.steam_id,
-                plugin_name=self._config.plugin_name,
-                slot_name=slot,
-                model_alias=output.model_alias,
-                channel_name=output.channel_name,
-                status="success",
-                prompt_tokens=output.prompt_tokens,
-                completion_tokens=output.completion_tokens,
-                cost_usd=output.cost_usd,
-                latency_ms=latency_ms,
             )
-            self._accumulated_cost += output.cost_usd
-        finally:
-            if reserved_micro > 0:
-                await asyncio.shield(
-                    self._quota_service.release(
-                        app_id=self._player.app_id,
-                        steam_id=self._player.steam_id,
-                        reserved_micro=reserved_micro,
-                    )
-                )
 
-        total_tokens = output.prompt_tokens + output.completion_tokens
+    async def _finalize_success_metrics(
+        self,
+        *,
+        slot: str,
+        player_input: str,
+        model_output: str,
+        prompt_tokens: int,
+        completion_tokens: int,
+        image_count: int,
+        audio_count: int,
+    ) -> None:
+        total_tokens = prompt_tokens + completion_tokens
         await self._rate_limiter.record_tpm(
             self._player.app_id,
             self._player.steam_id,
@@ -320,6 +358,79 @@ class ScopedLLMClient:
         await self._maybe_audit_sample(
             slot=slot,
             player_input=player_input,
+            model_output=model_output,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            image_count=image_count,
+            audio_count=audio_count,
+        )
+
+    async def complete(
+        self,
+        slot: str,
+        messages: list[ChatMessage],
+        *,
+        player_input: str = "",
+        response_format: dict[str, Any] | None = None,
+        reasoning_effort: ReasoningEffort | None = None,
+        extra_body: dict[str, Any] | None = None,
+        extra_headers: dict[str, str] | None = None,
+        **llm_kwargs: Any,
+    ) -> LLMResult:
+        router_extras = self._validate_passthrough_params(
+            response_format=response_format,
+            reasoning_effort=reasoning_effort,
+            extra_body=extra_body,
+            extra_headers=extra_headers,
+            llm_kwargs=llm_kwargs,
+        )
+        binding, image_count, audio_count, reserved_micro = await self._prepare_call(
+            slot=slot,
+            messages=messages,
+            player_input=player_input,
+            stream=False,
+        )
+        t0 = time.perf_counter()
+        try:
+            try:
+                output = await self._llm_router.complete(
+                    model_alias=binding.model_alias,
+                    messages=messages,
+                    temperature=binding.temperature,
+                    max_tokens=binding.max_tokens,
+                    response_schema=binding.response_schema,
+                    **router_extras,
+                )
+            except UpstreamError:
+                await self._record_usage(
+                    slot=slot,
+                    model_alias=binding.model_alias,
+                    channel_name=None,
+                    status="upstream_error",
+                    prompt_tokens=0,
+                    completion_tokens=0,
+                    cost_usd=Decimal("0"),
+                    latency_ms=int((time.perf_counter() - t0) * 1000),
+                )
+                raise
+
+            await self._record_usage(
+                slot=slot,
+                model_alias=output.model_alias,
+                channel_name=output.channel_name,
+                status="success",
+                prompt_tokens=output.prompt_tokens,
+                completion_tokens=output.completion_tokens,
+                cost_usd=output.cost_usd,
+                latency_ms=int((time.perf_counter() - t0) * 1000),
+            )
+            self._accumulated_cost += output.cost_usd
+        finally:
+            await self._release_quota(reserved_micro)
+
+        await self._finalize_success_metrics(
+            slot=slot,
+            player_input=player_input,
             model_output=output.content,
             prompt_tokens=output.prompt_tokens,
             completion_tokens=output.completion_tokens,
@@ -332,6 +443,7 @@ class ScopedLLMClient:
             model_alias=output.model_alias,
             prompt_tokens=output.prompt_tokens,
             completion_tokens=output.completion_tokens,
+            reasoning=output.reasoning,
         )
 
     async def stream(
@@ -340,7 +452,19 @@ class ScopedLLMClient:
         messages: list[ChatMessage],
         *,
         player_input: str = "",
+        response_format: dict[str, Any] | None = None,
+        reasoning_effort: ReasoningEffort | None = None,
+        extra_body: dict[str, Any] | None = None,
+        extra_headers: dict[str, str] | None = None,
+        **llm_kwargs: Any,
     ) -> AsyncGenerator[str]:
+        router_extras = self._validate_passthrough_params(
+            response_format=response_format,
+            reasoning_effort=reasoning_effort,
+            extra_body=extra_body,
+            extra_headers=extra_headers,
+            llm_kwargs=llm_kwargs,
+        )
         binding, image_count, audio_count, reserved_micro = await self._prepare_call(
             slot=slot,
             messages=messages,
@@ -363,6 +487,7 @@ class ScopedLLMClient:
                     temperature=binding.temperature,
                     max_tokens=binding.max_tokens,
                     response_schema=binding.response_schema,
+                    **router_extras,
                 ):
                     if event.channel_name:
                         channel_name = event.channel_name
@@ -376,26 +501,19 @@ class ScopedLLMClient:
                         completion_tokens = event.completion_tokens
                         cost_usd = event.cost_usd
             except UpstreamError:
-                latency_ms = int((time.perf_counter() - t0) * 1000)
-                await self._usage_repo.record_usage(
-                    request_id=self._request_id,
-                    player_id=self._player.id,
-                    app_id=self._player.app_id,
-                    steam_id=self._player.steam_id,
-                    plugin_name=self._config.plugin_name,
-                    slot_name=slot,
+                await self._record_usage(
+                    slot=slot,
                     model_alias=binding.model_alias,
                     channel_name=channel_name,
                     status="upstream_error",
                     prompt_tokens=0,
                     completion_tokens=0,
                     cost_usd=Decimal("0"),
-                    latency_ms=latency_ms,
+                    latency_ms=int((time.perf_counter() - t0) * 1000),
                     ttft_ms=ttft_ms,
                 )
                 raise
             except (asyncio.CancelledError, GeneratorExit):
-                latency_ms = int((time.perf_counter() - t0) * 1000)
                 est_prompt, est_completion, est_cost = self._llm_router.estimate_partial_cost_usd(
                     model_alias=binding.model_alias,
                     channel_name=channel_name,
@@ -403,68 +521,37 @@ class ScopedLLMClient:
                     output_text="".join(chunks),
                 )
                 await asyncio.shield(
-                    self._usage_repo.record_usage(
-                        request_id=self._request_id,
-                        player_id=self._player.id,
-                        app_id=self._player.app_id,
-                        steam_id=self._player.steam_id,
-                        plugin_name=self._config.plugin_name,
-                        slot_name=slot,
+                    self._record_usage(
+                        slot=slot,
                         model_alias=binding.model_alias,
                         channel_name=channel_name,
                         status="client_cancelled",
                         prompt_tokens=est_prompt,
                         completion_tokens=est_completion,
                         cost_usd=est_cost,
-                        latency_ms=latency_ms,
+                        latency_ms=int((time.perf_counter() - t0) * 1000),
                         ttft_ms=ttft_ms,
                     )
                 )
                 self._accumulated_cost += est_cost
                 raise
 
-            latency_ms = int((time.perf_counter() - t0) * 1000)
-            await self._usage_repo.record_usage(
-                request_id=self._request_id,
-                player_id=self._player.id,
-                app_id=self._player.app_id,
-                steam_id=self._player.steam_id,
-                plugin_name=self._config.plugin_name,
-                slot_name=slot,
+            await self._record_usage(
+                slot=slot,
                 model_alias=binding.model_alias,
                 channel_name=channel_name,
                 status="success",
                 prompt_tokens=prompt_tokens,
                 completion_tokens=completion_tokens,
                 cost_usd=cost_usd,
-                latency_ms=latency_ms,
+                latency_ms=int((time.perf_counter() - t0) * 1000),
                 ttft_ms=ttft_ms,
             )
             self._accumulated_cost += cost_usd
         finally:
-            if reserved_micro > 0:
-                await asyncio.shield(
-                    self._quota_service.release(
-                        app_id=self._player.app_id,
-                        steam_id=self._player.steam_id,
-                        reserved_micro=reserved_micro,
-                    )
-                )
+            await self._release_quota(reserved_micro)
 
-        total_tokens = prompt_tokens + completion_tokens
-        await self._rate_limiter.record_tpm(
-            self._player.app_id,
-            self._player.steam_id,
-            total_tokens,
-        )
-        await self._rate_limiter.record_slot_tpm(
-            self._player.app_id,
-            self._player.steam_id,
-            self._config.plugin_name,
-            slot,
-            total_tokens,
-        )
-        await self._maybe_audit_sample(
+        await self._finalize_success_metrics(
             slot=slot,
             player_input=player_input,
             model_output="".join(chunks),
@@ -498,6 +585,24 @@ class GatewayService:
         self._audit_repo = AuditLogRepository(session)
         self._quota_service = QuotaReservationService(redis_client)
 
+    def _build_redis_session_store(
+        self,
+        *,
+        player_claims: PlayerClaims,
+        config: PluginConfig,
+    ) -> RedisSessionStore:
+        return RedisSessionStore(
+            redis_client=self._redis,
+            app_id=player_claims.app_id,
+            steam_id=player_claims.steam_id,
+            plugin_name=config.plugin_name,
+            max_history_turns=config.max_history_turns,
+            max_total_turns=config.max_total_turns,
+            idle_ttl_seconds=config.session_idle_ttl_seconds,
+            max_lifetime_seconds=config.session_max_lifetime_seconds,
+            max_concurrent_sessions=config.max_concurrent_sessions,
+        )
+
     def _build_session_store(
         self,
         *,
@@ -505,18 +610,45 @@ class GatewayService:
         config: PluginConfig,
     ) -> SessionStoreProtocol:
         if config.context_mode == "server_session":
-            return RedisSessionStore(
-                redis_client=self._redis,
-                app_id=player_claims.app_id,
-                steam_id=player_claims.steam_id,
-                plugin_name=config.plugin_name,
-                max_history_turns=config.max_history_turns,
-                max_total_turns=config.max_total_turns,
-                idle_ttl_seconds=config.session_idle_ttl_seconds,
-                max_lifetime_seconds=config.session_max_lifetime_seconds,
-                max_concurrent_sessions=config.max_concurrent_sessions,
-            )
+            return self._build_redis_session_store(player_claims=player_claims, config=config)
         return NullSessionStore()
+
+    async def _load_active_plugin_and_player(
+        self,
+        *,
+        plugin_name: str,
+        player_claims: PlayerClaims,
+        require_server_session: bool = False,
+    ) -> tuple[GamePlugin, PluginConfig, Player]:
+        plugin = self._plugin_registry.get(plugin_name)
+        if player_claims.app_id not in plugin.manifest.allowed_app_ids:
+            raise ForbiddenError("AppID is not allowed for this plugin")
+
+        config = await self._plugin_repo.get_by_app_and_name(
+            app_id=player_claims.app_id,
+            plugin_name=plugin_name,
+        )
+        if config is None or not config.is_active:
+            raise ForbiddenError("Plugin is not enabled for this app")
+        if require_server_session and config.context_mode != "server_session":
+            raise GatewayError(
+                status_code=400,
+                code="SESSION_NOT_ENABLED",
+                message="Server session mode is not enabled for this plugin",
+            )
+
+        player = await self._player_repo.get_by_app_and_steam(
+            app_id=player_claims.app_id,
+            steam_id=player_claims.steam_id,
+        )
+        if (
+            player is None
+            or not player.is_active
+            or await self._player_repo.has_active_ban(player_claims.app_id, player_claims.steam_id)
+        ):
+            raise ForbiddenError("Player is banned or disabled")
+
+        return plugin, config, player
 
     async def _prepare_context(
         self,
@@ -532,27 +664,10 @@ class GatewayService:
                 player_claims.steam_id,
             )
 
-        plugin = self._plugin_registry.get(plugin_name)
-        if player_claims.app_id not in plugin.manifest.allowed_app_ids:
-            raise ForbiddenError("AppID is not allowed for this plugin")
-
-        config = await self._plugin_repo.get_by_app_and_name(
-            app_id=player_claims.app_id,
+        plugin, config, player = await self._load_active_plugin_and_player(
             plugin_name=plugin_name,
+            player_claims=player_claims,
         )
-        if config is None or not config.is_active:
-            raise ForbiddenError("Plugin is not enabled for this app")
-
-        player = await self._player_repo.get_by_app_and_steam(
-            app_id=player_claims.app_id,
-            steam_id=player_claims.steam_id,
-        )
-        if (
-            player is None
-            or not player.is_active
-            or await self._player_repo.has_active_ban(player_claims.app_id, player_claims.steam_id)
-        ):
-            raise ForbiddenError("Player is banned or disabled")
 
         if player.quota_limit_usd is not None:
             reserved_micro = await self._quota_service.get_reserved_micro(
@@ -647,46 +762,15 @@ class GatewayService:
         plugin_name: str,
         player_claims: PlayerClaims,
     ) -> tuple[PluginConfig, RedisSessionStore]:
-        plugin = self._plugin_registry.get(plugin_name)
-        if player_claims.app_id not in plugin.manifest.allowed_app_ids:
-            raise ForbiddenError("AppID is not allowed for this plugin")
-
-        config = await self._plugin_repo.get_by_app_and_name(
-            app_id=player_claims.app_id,
+        _, config, _ = await self._load_active_plugin_and_player(
             plugin_name=plugin_name,
+            player_claims=player_claims,
+            require_server_session=True,
         )
-        if config is None or not config.is_active:
-            raise ForbiddenError("Plugin is not enabled for this app")
-        if config.context_mode != "server_session":
-            raise GatewayError(
-                status_code=400,
-                code="SESSION_NOT_ENABLED",
-                message="Server session mode is not enabled for this plugin",
-            )
-
-        player = await self._player_repo.get_by_app_and_steam(
-            app_id=player_claims.app_id,
-            steam_id=player_claims.steam_id,
+        return config, self._build_redis_session_store(
+            player_claims=player_claims,
+            config=config,
         )
-        if (
-            player is None
-            or not player.is_active
-            or await self._player_repo.has_active_ban(player_claims.app_id, player_claims.steam_id)
-        ):
-            raise ForbiddenError("Player is banned or disabled")
-
-        store = RedisSessionStore(
-            redis_client=self._redis,
-            app_id=player_claims.app_id,
-            steam_id=player_claims.steam_id,
-            plugin_name=config.plugin_name,
-            max_history_turns=config.max_history_turns,
-            max_total_turns=config.max_total_turns,
-            idle_ttl_seconds=config.session_idle_ttl_seconds,
-            max_lifetime_seconds=config.session_max_lifetime_seconds,
-            max_concurrent_sessions=config.max_concurrent_sessions,
-        )
-        return config, store
 
     async def create_session(
         self,

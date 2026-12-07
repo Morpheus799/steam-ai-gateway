@@ -61,6 +61,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         yield
     finally:
         plugin_registry.close()
+        await llm_router.aclose()
         await http_client.aclose()
         await llm_http_client.aclose()
         await engine.dispose()

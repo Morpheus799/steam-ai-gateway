@@ -90,23 +90,18 @@ class BanService:
         await self._rate_limiter.remove_from_blacklist(app_id, steam_id)
         return deactivated
 
-    async def sync_player_active_state(self, *, player: Player, is_active: bool) -> Player:
-        """同步玩家启用状态与 Redis 黑名单；重新启用时保留仍生效的封禁记录。"""
-        if not is_active:
-            player.is_active = False
-            await self._session.commit()
-            await self._rate_limiter.add_to_blacklist(
-                player.app_id,
-                player.steam_id,
-                reason="disabled_by_admin",
-                ttl_seconds=None,
-            )
-            return player
-
+    async def sync_player_ban_state(
+        self,
+        *,
+        app_id: int,
+        steam_id: str,
+        player: Player | None = None,
+    ) -> Player | None:
+        """根据当前生效封禁记录同步玩家启用状态与 Redis 黑名单。"""
         now = utc_now()
         stmt = select(PlayerBan).where(
-            PlayerBan.app_id == player.app_id,
-            PlayerBan.steam_id == player.steam_id,
+            PlayerBan.app_id == app_id,
+            PlayerBan.steam_id == steam_id,
             PlayerBan.is_active.is_(True),
         )
         bans = list((await self._session.execute(stmt)).scalars().all())
@@ -121,28 +116,57 @@ class BanService:
             if exp_utc > now and (latest_temp is None or exp_utc > latest_temp[0]):
                 latest_temp = (exp_utc, ban)
 
+        target_player = (
+            player
+            if player is not None
+            else await self._player_repo.get_by_app_and_steam(app_id, steam_id)
+        )
+
         if active_permanent is not None:
+            if target_player is not None and target_player.is_active:
+                target_player.is_active = False
+                await self._session.commit()
+            await self._rate_limiter.add_to_blacklist(
+                app_id,
+                steam_id,
+                reason=active_permanent.reason,
+                ttl_seconds=None,
+            )
+            return target_player
+
+        if target_player is not None and not target_player.is_active:
+            target_player.is_active = True
+            await self._session.commit()
+
+        if latest_temp is not None:
+            exp_utc, temp_ban = latest_temp
+            ttl_seconds = max(1, int((exp_utc - now).total_seconds()))
+            await self._rate_limiter.add_to_blacklist(
+                app_id,
+                steam_id,
+                reason=temp_ban.reason,
+                ttl_seconds=ttl_seconds,
+            )
+        else:
+            await self._rate_limiter.remove_from_blacklist(app_id, steam_id)
+        return target_player
+
+    async def sync_player_active_state(self, *, player: Player, is_active: bool) -> Player:
+        """同步玩家启用状态与 Redis 黑名单；重新启用时保留仍生效的封禁记录。"""
+        if not is_active:
             player.is_active = False
             await self._session.commit()
             await self._rate_limiter.add_to_blacklist(
                 player.app_id,
                 player.steam_id,
-                reason=active_permanent.reason,
+                reason="disabled_by_admin",
                 ttl_seconds=None,
             )
             return player
 
-        player.is_active = True
-        await self._session.commit()
-        if latest_temp is not None:
-            exp_utc, temp_ban = latest_temp
-            ttl_seconds = max(1, int((exp_utc - now).total_seconds()))
-            await self._rate_limiter.add_to_blacklist(
-                player.app_id,
-                player.steam_id,
-                reason=temp_ban.reason,
-                ttl_seconds=ttl_seconds,
-            )
-        else:
-            await self._rate_limiter.remove_from_blacklist(player.app_id, player.steam_id)
+        await self.sync_player_ban_state(
+            app_id=player.app_id,
+            steam_id=player.steam_id,
+            player=player,
+        )
         return player

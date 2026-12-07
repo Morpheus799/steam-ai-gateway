@@ -19,7 +19,7 @@ import {
 import { Input, NativeSelect } from '@/components/ui/input';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { apiRequest, buildQueryString } from '@/lib/api';
-import { cn, formatDateTime, formatInt, formatLatency, formatUsd } from '@/lib/utils';
+import { cn, formatDateTime, formatInt, formatLatency, formatUsd, parsePositiveInt } from '@/lib/utils';
 import type {
   AuditLogItem,
   PaginatedResponse,
@@ -52,11 +52,10 @@ export function LogsPage() {
   const [traceRequestId, setTraceRequestId] = useState<string | null>(null);
   const [selectedAudit, setSelectedAudit] = useState<AuditLogItem | null>(null);
 
-  const usageParams = useMemo(() => {
-    const parsedApp = uAppId.trim() ? Number(uAppId.trim()) : undefined;
-    return {
+  const usageParams = useMemo(
+    () => ({
       request_id: uReqId.trim() || undefined,
-      app_id: parsedApp && Number.isInteger(parsedApp) && parsedApp > 0 ? parsedApp : undefined,
+      app_id: parsePositiveInt(uAppId),
       steam_id: uSteamId.trim() || undefined,
       plugin_name: uPlugin.trim() || undefined,
       slot_name: uSlot.trim() || undefined,
@@ -64,21 +63,22 @@ export function LogsPage() {
       status: uStatus || undefined,
       page: uPage,
       page_size: 25,
-    };
-  }, [uReqId, uAppId, uSteamId, uPlugin, uSlot, uModel, uStatus, uPage]);
+    }),
+    [uReqId, uAppId, uSteamId, uPlugin, uSlot, uModel, uStatus, uPage],
+  );
 
-  const auditParams = useMemo(() => {
-    const parsedApp = aAppId.trim() ? Number(aAppId.trim()) : undefined;
-    return {
+  const auditParams = useMemo(
+    () => ({
       request_id: aReqId.trim() || undefined,
-      app_id: parsedApp && Number.isInteger(parsedApp) && parsedApp > 0 ? parsedApp : undefined,
+      app_id: parsePositiveInt(aAppId),
       steam_id: aSteamId.trim() || undefined,
       plugin_name: aPlugin.trim() || undefined,
       event_type: aEvent.trim() || undefined,
       page: aPage,
       page_size: 25,
-    };
-  }, [aReqId, aAppId, aSteamId, aPlugin, aEvent, aPage]);
+    }),
+    [aReqId, aAppId, aSteamId, aPlugin, aEvent, aPage],
+  );
 
   const usageQuery = useQuery({
     queryKey: ['logs', 'usage', usageParams],

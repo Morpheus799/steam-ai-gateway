@@ -1,3 +1,4 @@
+import hmac
 from dataclasses import dataclass
 
 import httpx
@@ -89,14 +90,16 @@ class SteamClient:
             publisher_banned=publisher_banned,
         )
 
-    @staticmethod
-    def _authenticate_mock(ticket: str) -> SteamAuthResult:
+    def _authenticate_mock(self, ticket: str) -> SteamAuthResult:
         prefix = "mock:"
         if not ticket.startswith(prefix):
             raise AuthError("Mock mode requires ticket format 'mock:<steam_id>'")
         steam_id = ticket[len(prefix) :].strip()
-        if not steam_id:
-            raise AuthError("Mock steam_id cannot be empty")
+        if not steam_id or len(steam_id) > 32:
+            raise AuthError("Invalid Steam auth ticket")
+        allowed_ids = self._settings.auth_mock_allowed_steam_ids
+        if allowed_ids and not any(hmac.compare_digest(steam_id, item) for item in allowed_ids):
+            raise AuthError("Invalid Steam auth ticket")
         return SteamAuthResult(
             steam_id=steam_id,
             owner_steam_id=steam_id,

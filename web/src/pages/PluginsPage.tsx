@@ -36,7 +36,7 @@ import { Input, Label, NativeSelect, Textarea } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ApiError, apiDownloadFile, apiRequest, buildQueryString } from '@/lib/api';
-import { cn, parseJsonObjectField, stringifyJsonPretty } from '@/lib/utils';
+import { cn, parseJsonObjectField, parsePositiveInt, stringifyJsonPretty } from '@/lib/utils';
 import type {
   ContextMode,
   PluginBindingItem,
@@ -65,13 +65,13 @@ export function PluginsPage() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [rescanReport, setRescanReport] = useState<PluginRescanResponse | null>(null);
 
-  const queryParams = useMemo(() => {
-    const parsedApp = appIdFilter.trim() ? Number(appIdFilter.trim()) : undefined;
-    return {
+  const queryParams = useMemo(
+    () => ({
       q: searchQuery.trim() || undefined,
-      app_id: parsedApp && Number.isInteger(parsedApp) && parsedApp > 0 ? parsedApp : undefined,
-    };
-  }, [searchQuery, appIdFilter]);
+      app_id: parsePositiveInt(appIdFilter),
+    }),
+    [searchQuery, appIdFilter],
+  );
 
   const pluginsQuery = useQuery({
     queryKey: ['plugins', queryParams],
@@ -465,7 +465,7 @@ export function PluginsPage() {
                   </>
                 ) : (
                   <div className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-muted-foreground">
-                    该插件未关联磁盘文件（未加载或手动注册），确认后仅删除当前数据库配置记录与槽位绑定。
+                    该插件未关联磁盘文件，确认后仅删除当前数据库配置记录与槽位绑定。
                   </div>
                 )}
               </DialogBody>

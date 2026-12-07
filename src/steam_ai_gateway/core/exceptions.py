@@ -53,11 +53,6 @@ class RateLimitError(GatewayError):
         super().__init__(status_code=429, code=code, message=message, headers=headers)
 
 
-class RiskBlockedError(GatewayError):
-    def __init__(self, message: str = "Request blocked by risk control") -> None:
-        super().__init__(status_code=403, code="RISK_BLOCKED", message=message)
-
-
 class UpstreamError(GatewayError):
     def __init__(self, message: str = "Upstream service unavailable") -> None:
         super().__init__(status_code=502, code="UPSTREAM_ERROR", message=message)

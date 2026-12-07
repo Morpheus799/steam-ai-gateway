@@ -96,16 +96,40 @@ class StatsRepository:
             return func.strftime("%Y-%m-%dT%H:00:00Z", UsageLog.created_at)
         return func.strftime("%Y-%m-%d", UsageLog.created_at)
 
-    async def get_overview(self, filters: StatsFilter) -> StatsOverviewResponse:
-        conditions = self._build_conditions(filters)
-        success_expr = func.coalesce(func.sum(case((UsageLog.status == "success", 1), else_=0)), 0)
-        stmt = select(
+    @staticmethod
+    def _base_agg_columns() -> tuple[Any, ...]:
+        return (
             func.count(UsageLog.id).label("total_requests"),
-            success_expr.label("success_requests"),
+            func.coalesce(func.sum(case((UsageLog.status == "success", 1), else_=0)), 0).label(
+                "success_requests"
+            ),
             func.coalesce(func.sum(UsageLog.prompt_tokens), 0).label("total_prompt_tokens"),
             func.coalesce(func.sum(UsageLog.completion_tokens), 0).label("total_completion_tokens"),
             func.coalesce(func.sum(UsageLog.cost_usd), 0).label("total_cost_usd"),
             func.coalesce(func.avg(UsageLog.latency_ms), 0.0).label("avg_latency_ms"),
+        )
+
+    @staticmethod
+    def _unpack_base_metrics(row: Any) -> dict[str, Any]:
+        total_requests = int(row.total_requests or 0)
+        success_requests = int(row.success_requests or 0)
+        prompt_tokens = int(row.total_prompt_tokens or 0)
+        completion_tokens = int(row.total_completion_tokens or 0)
+        return {
+            "total_requests": total_requests,
+            "success_requests": success_requests,
+            "failed_requests": total_requests - success_requests,
+            "total_prompt_tokens": prompt_tokens,
+            "total_completion_tokens": completion_tokens,
+            "total_tokens": prompt_tokens + completion_tokens,
+            "total_cost_usd": _to_decimal(row.total_cost_usd),
+            "avg_latency_ms": round(float(row.avg_latency_ms or 0.0), 2),
+        }
+
+    async def get_overview(self, filters: StatsFilter) -> StatsOverviewResponse:
+        conditions = self._build_conditions(filters)
+        stmt = select(
+            *self._base_agg_columns(),
             func.avg(UsageLog.ttft_ms).label("avg_ttft_ms"),
         ).where(*conditions)
 
@@ -120,25 +144,16 @@ class StatsRepository:
             ).scalar_one()
         )
 
-        total_requests = int(row.total_requests or 0)
-        success_requests = int(row.success_requests or 0)
-        failed_requests = total_requests - success_requests
-        success_rate = round(success_requests / total_requests, 6) if total_requests > 0 else 0.0
-        prompt_tokens = int(row.total_prompt_tokens or 0)
-        completion_tokens = int(row.total_completion_tokens or 0)
-        avg_ttft = round(float(row.avg_ttft_ms), 2) if row.avg_ttft_ms is not None else None
-
+        metrics = self._unpack_base_metrics(row)
+        total_requests = metrics["total_requests"]
         return StatsOverviewResponse(
-            total_requests=total_requests,
-            success_requests=success_requests,
-            failed_requests=failed_requests,
-            success_rate=success_rate,
-            total_prompt_tokens=prompt_tokens,
-            total_completion_tokens=completion_tokens,
-            total_tokens=prompt_tokens + completion_tokens,
-            total_cost_usd=_to_decimal(row.total_cost_usd),
-            avg_latency_ms=round(float(row.avg_latency_ms or 0.0), 2),
-            avg_ttft_ms=avg_ttft,
+            **metrics,
+            success_rate=(
+                round(metrics["success_requests"] / total_requests, 6)
+                if total_requests > 0
+                else 0.0
+            ),
+            avg_ttft_ms=round(float(row.avg_ttft_ms), 2) if row.avg_ttft_ms is not None else None,
             active_players=active_players,
         )
 
@@ -150,44 +165,17 @@ class StatsRepository:
     ) -> list[StatsTimeBucket]:
         conditions = self._build_conditions(filters)
         bucket_col = self._bucket_expr(granularity).label("bucket")
-        success_expr = func.coalesce(func.sum(case((UsageLog.status == "success", 1), else_=0)), 0)
         stmt = (
-            select(
-                bucket_col,
-                func.count(UsageLog.id).label("total_requests"),
-                success_expr.label("success_requests"),
-                func.coalesce(func.sum(UsageLog.prompt_tokens), 0).label("total_prompt_tokens"),
-                func.coalesce(func.sum(UsageLog.completion_tokens), 0).label(
-                    "total_completion_tokens"
-                ),
-                func.coalesce(func.sum(UsageLog.cost_usd), 0).label("total_cost_usd"),
-                func.coalesce(func.avg(UsageLog.latency_ms), 0.0).label("avg_latency_ms"),
-            )
+            select(bucket_col, *self._base_agg_columns())
             .where(*conditions)
             .group_by(bucket_col)
             .order_by(bucket_col.asc())
         )
         rows = (await self._session.execute(stmt)).all()
-        items: list[StatsTimeBucket] = []
-        for row in rows:
-            total_requests = int(row.total_requests or 0)
-            success_requests = int(row.success_requests or 0)
-            prompt_tokens = int(row.total_prompt_tokens or 0)
-            completion_tokens = int(row.total_completion_tokens or 0)
-            items.append(
-                StatsTimeBucket(
-                    bucket=str(row.bucket),
-                    total_requests=total_requests,
-                    success_requests=success_requests,
-                    failed_requests=total_requests - success_requests,
-                    total_prompt_tokens=prompt_tokens,
-                    total_completion_tokens=completion_tokens,
-                    total_tokens=prompt_tokens + completion_tokens,
-                    total_cost_usd=_to_decimal(row.total_cost_usd),
-                    avg_latency_ms=round(float(row.avg_latency_ms or 0.0), 2),
-                )
-            )
-        return items
+        return [
+            StatsTimeBucket(bucket=str(row.bucket), **self._unpack_base_metrics(row))
+            for row in rows
+        ]
 
     async def get_breakdown(
         self,
@@ -199,21 +187,13 @@ class StatsRepository:
     ) -> list[StatsBreakdownItem]:
         conditions = self._build_conditions(filters)
         group_col = GROUP_BY_COLUMNS[group_by].label("group_key")
-        total_req_expr = func.count(UsageLog.id).label("total_requests")
-        success_expr = func.coalesce(
-            func.sum(case((UsageLog.status == "success", 1), else_=0)), 0
-        ).label("success_requests")
-        prompt_expr = func.coalesce(func.sum(UsageLog.prompt_tokens), 0).label(
-            "total_prompt_tokens"
-        )
-        completion_expr = func.coalesce(func.sum(UsageLog.completion_tokens), 0).label(
-            "total_completion_tokens"
-        )
+        base_cols = self._base_agg_columns()
+        total_req_expr = base_cols[0]
+        cost_expr = base_cols[4]
         total_tokens_expr = (
             func.coalesce(func.sum(UsageLog.prompt_tokens), 0)
             + func.coalesce(func.sum(UsageLog.completion_tokens), 0)
         ).label("total_tokens")
-        cost_expr = func.coalesce(func.sum(UsageLog.cost_usd), 0).label("total_cost_usd")
 
         order_map = {
             "cost": (desc(cost_expr), desc(total_req_expr)),
@@ -224,13 +204,8 @@ class StatsRepository:
         stmt = (
             select(
                 group_col,
-                total_req_expr,
-                success_expr,
-                prompt_expr,
-                completion_expr,
+                *base_cols,
                 total_tokens_expr,
-                cost_expr,
-                func.coalesce(func.avg(UsageLog.latency_ms), 0.0).label("avg_latency_ms"),
                 func.avg(UsageLog.ttft_ms).label("avg_ttft_ms"),
             )
             .where(*conditions)
@@ -241,26 +216,20 @@ class StatsRepository:
         rows = (await self._session.execute(stmt)).all()
         items: list[StatsBreakdownItem] = []
         for row in rows:
-            total_requests = int(row.total_requests or 0)
-            success_requests = int(row.success_requests or 0)
-            prompt_tokens = int(row.total_prompt_tokens or 0)
-            completion_tokens = int(row.total_completion_tokens or 0)
-            avg_ttft = round(float(row.avg_ttft_ms), 2) if row.avg_ttft_ms is not None else None
+            metrics = self._unpack_base_metrics(row)
+            total_requests = metrics["total_requests"]
             items.append(
                 StatsBreakdownItem(
                     key=str(row.group_key),
-                    total_requests=total_requests,
-                    success_requests=success_requests,
-                    failed_requests=total_requests - success_requests,
+                    **metrics,
                     success_rate=(
-                        round(success_requests / total_requests, 6) if total_requests > 0 else 0.0
+                        round(metrics["success_requests"] / total_requests, 6)
+                        if total_requests > 0
+                        else 0.0
                     ),
-                    total_prompt_tokens=prompt_tokens,
-                    total_completion_tokens=completion_tokens,
-                    total_tokens=prompt_tokens + completion_tokens,
-                    total_cost_usd=_to_decimal(row.total_cost_usd),
-                    avg_latency_ms=round(float(row.avg_latency_ms or 0.0), 2),
-                    avg_ttft_ms=avg_ttft,
+                    avg_ttft_ms=(
+                        round(float(row.avg_ttft_ms), 2) if row.avg_ttft_ms is not None else None
+                    ),
                 )
             )
         return items

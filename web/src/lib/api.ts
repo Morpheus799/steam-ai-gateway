@@ -70,21 +70,45 @@ interface RequestOptions {
   signal?: AbortSignal;
 }
 
-export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const { method = 'GET', body, auth = true, signal } = options;
-  const isFormData = typeof FormData !== 'undefined' && body instanceof FormData;
-  const headers: Record<string, string> = {
-    Accept: 'application/json',
-  };
-  if (body !== undefined && !isFormData) {
-    headers['Content-Type'] = 'application/json';
-  }
-  if (auth) {
+function buildAuthHeaders(
+  includeAuth: boolean,
+  extra: Record<string, string> = {},
+): Record<string, string> {
+  const headers: Record<string, string> = { ...extra };
+  if (includeAuth) {
     const token = getAdminToken();
     if (token) {
       headers['Authorization'] = `Bearer ${token}`;
     }
   }
+  return headers;
+}
+
+async function parseResponseError(resp: Response, fallbackPrefix: string): Promise<ApiError> {
+  let code = `HTTP_${resp.status}`;
+  let message = `${fallbackPrefix} (${resp.status})`;
+  let requestId: string | undefined;
+  try {
+    const data = (await resp.json()) as ApiErrorEnvelope;
+    if (data.error) {
+      code = data.error.code ?? code;
+      message = data.error.message ?? message;
+      requestId = data.error.request_id;
+    }
+  } catch {
+    // ignore non-json error body
+  }
+  return new ApiError(resp.status, code, message, requestId);
+}
+
+export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const { method = 'GET', body, auth = true, signal } = options;
+  const isFormData = typeof FormData !== 'undefined' && body instanceof FormData;
+  const baseHeaders: Record<string, string> = { Accept: 'application/json' };
+  if (body !== undefined && !isFormData) {
+    baseHeaders['Content-Type'] = 'application/json';
+  }
+  const headers = buildAuthHeaders(auth, baseHeaders);
 
   const resp = await fetch(path, {
     method,
@@ -98,20 +122,7 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   }
 
   if (!resp.ok) {
-    let code = `HTTP_${resp.status}`;
-    let message = `请求失败 (${resp.status})`;
-    let requestId: string | undefined;
-    try {
-      const data = (await resp.json()) as ApiErrorEnvelope;
-      if (data.error) {
-        code = data.error.code ?? code;
-        message = data.error.message ?? message;
-        requestId = data.error.request_id;
-      }
-    } catch {
-      // ignore non-json error body
-    }
-    throw new ApiError(resp.status, code, message, requestId);
+    throw await parseResponseError(resp, '请求失败');
   }
 
   if (resp.status === 204) {
@@ -139,30 +150,12 @@ function parseContentDispositionFilename(headerValue: string | null): string | n
 }
 
 export async function apiDownloadFile(path: string, fallbackFilename: string): Promise<string> {
-  const headers: Record<string, string> = {};
-  const token = getAdminToken();
-  if (token) {
-    headers['Authorization'] = `Bearer ${token}`;
-  }
-  const resp = await fetch(path, { headers });
+  const resp = await fetch(path, { headers: buildAuthHeaders(true) });
   if (resp.status === 401) {
     notifyUnauthorized();
   }
   if (!resp.ok) {
-    let code = `HTTP_${resp.status}`;
-    let message = `下载失败 (${resp.status})`;
-    let requestId: string | undefined;
-    try {
-      const data = (await resp.json()) as ApiErrorEnvelope;
-      if (data.error) {
-        code = data.error.code ?? code;
-        message = data.error.message ?? message;
-        requestId = data.error.request_id;
-      }
-    } catch {
-      // ignore non-json error body
-    }
-    throw new ApiError(resp.status, code, message, requestId);
+    throw await parseResponseError(resp, '下载失败');
   }
 
   const blob = await resp.blob();
@@ -183,12 +176,7 @@ export async function apiDownloadFile(path: string, fallbackFilename: string): P
 }
 
 export async function apiFetchBlob(path: string, signal?: AbortSignal): Promise<Blob | null> {
-  const headers: Record<string, string> = {};
-  const token = getAdminToken();
-  if (token) {
-    headers['Authorization'] = `Bearer ${token}`;
-  }
-  const resp = await fetch(path, { headers, signal });
+  const resp = await fetch(path, { headers: buildAuthHeaders(true), signal });
   if (resp.status === 401) {
     notifyUnauthorized();
     return null;

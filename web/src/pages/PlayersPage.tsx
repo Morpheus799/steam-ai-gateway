@@ -30,7 +30,7 @@ import { Input, Label, NativeSelect, Textarea } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ApiError, apiRequest, buildQueryString } from '@/lib/api';
-import { cn, formatDateTime, formatInt, formatUsd, toNumber } from '@/lib/utils';
+import { cn, formatDateTime, formatInt, formatUsd, parsePositiveInt, toNumber } from '@/lib/utils';
 import type {
   BanType,
   PaginatedResponse,
@@ -79,29 +79,29 @@ export function PlayersPage() {
   const [banDuration, setBanDuration] = useState('3600');
   const [banReason, setBanReason] = useState('');
 
-  const playerParams = useMemo(() => {
-    const parsedApp = pAppId.trim() ? Number(pAppId.trim()) : undefined;
-    return {
-      app_id: parsedApp && Number.isInteger(parsedApp) && parsedApp > 0 ? parsedApp : undefined,
+  const playerParams = useMemo(
+    () => ({
+      app_id: parsePositiveInt(pAppId),
       steam_id: pSteamId.trim() || undefined,
       is_active: pActive === '' ? undefined : pActive === 'true',
       sort_by: pSortBy,
       page: pPage,
       page_size: 20,
-    };
-  }, [pAppId, pSteamId, pActive, pSortBy, pPage]);
+    }),
+    [pAppId, pSteamId, pActive, pSortBy, pPage],
+  );
 
-  const banParams = useMemo(() => {
-    const parsedApp = bAppId.trim() ? Number(bAppId.trim()) : undefined;
-    return {
-      app_id: parsedApp && Number.isInteger(parsedApp) && parsedApp > 0 ? parsedApp : undefined,
+  const banParams = useMemo(
+    () => ({
+      app_id: parsePositiveInt(bAppId),
       steam_id: bSteamId.trim() || undefined,
       is_active: bActive === '' ? undefined : bActive === 'true',
       ban_type: bType || undefined,
       page: bPage,
       page_size: 20,
-    };
-  }, [bAppId, bSteamId, bActive, bType, bPage]);
+    }),
+    [bAppId, bSteamId, bActive, bType, bPage],
+  );
 
   const playersQuery = useQuery({
     queryKey: ['players', playerParams],

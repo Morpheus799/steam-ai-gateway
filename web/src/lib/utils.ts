@@ -79,6 +79,13 @@ export function parseJsonObjectField(
   }
 }
 
+export function parsePositiveInt(raw: string): number | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const parsed = Number(trimmed);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
+}
+
 export function stringifyJsonPretty(value: Record<string, unknown> | null | undefined): string {
   if (!value) return '';
   return JSON.stringify(value, null, 2);

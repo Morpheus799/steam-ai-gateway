@@ -1,9 +1,10 @@
+import json
 import re
 from functools import lru_cache
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import Field, SecretStr, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 _ADMIN_PREFIX_ALLOWED_RE = re.compile(r"^[A-Za-z0-9._/-]+$")
 _RESERVED_TOP_SEGMENTS = frozenset({"api", "healthz"})
@@ -30,6 +31,7 @@ class Settings(BaseSettings):
     steam_web_api_key: SecretStr = SecretStr("")
     steam_api_timeout_seconds: float = Field(default=5.0, gt=0)
     auth_mock_mode: bool = False
+    auth_mock_allowed_steam_ids: Annotated[list[str], NoDecode] = Field(default_factory=list)
     outbound_proxy: str | None = None
     plugins_dir: str = "plugins"
     plugin_runtime_dir: str = "data/.plugin_runtime"
@@ -56,6 +58,27 @@ class Settings(BaseSettings):
     admin_login_fail_window_seconds: int = Field(default=300, ge=30, le=86400)
     admin_login_lockout_seconds: int = Field(default=900, ge=30, le=86400)
     auth_ip_rpm_limit: int = Field(default=60, ge=1, le=10000)
+
+    @field_validator("auth_mock_allowed_steam_ids", mode="before")
+    @classmethod
+    def normalize_auth_mock_allowed_steam_ids(cls, value: Any) -> list[str]:
+        if value is None:
+            return []
+        if isinstance(value, str):
+            raw = value.strip()
+            if not raw:
+                return []
+            if raw.startswith("["):
+                parsed = json.loads(raw)
+                if not isinstance(parsed, list):
+                    raise ValueError("auth_mock_allowed_steam_ids must be a list of strings")
+                items = [str(item).strip() for item in parsed]
+            else:
+                items = [part.strip() for part in raw.split(",")]
+            return [item for item in items if item]
+        if isinstance(value, (list, tuple, set)):
+            return [str(item).strip() for item in value if str(item).strip()]
+        raise ValueError("auth_mock_allowed_steam_ids must be a comma-separated string or list")
 
     @field_validator("outbound_proxy", mode="before")
     @classmethod
@@ -109,7 +132,17 @@ class Settings(BaseSettings):
         ):
             raise ValueError("JWT secret key must be changed from the default in production.")
         if self.app_env == "prod" and self.auth_mock_mode:
-            raise ValueError("Auth mock mode must be disabled in production.")
+            if not self.auth_mock_allowed_steam_ids:
+                raise ValueError(
+                    "Auth mock mode must be disabled in production unless "
+                    "auth_mock_allowed_steam_ids is configured."
+                )
+            for allowed_id in self.auth_mock_allowed_steam_ids:
+                if len(allowed_id) < 16 or len(allowed_id) > 32:
+                    raise ValueError(
+                        "Each auth_mock_allowed_steam_ids entry in production "
+                        "must be 16 to 32 characters long."
+                    )
         if self.app_env == "prod" and self.llm_mock_mode:
             raise ValueError("LLM mock mode must be disabled in production.")
         if self.app_env == "prod" and self.redis_use_fake:

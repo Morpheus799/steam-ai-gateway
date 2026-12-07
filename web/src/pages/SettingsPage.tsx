@@ -36,6 +36,32 @@ function formatMiB(bytesStr: string): string {
   return `${(num / (1024 * 1024)).toFixed(2)} MiB`;
 }
 
+const NUMERIC_PARAM_KEYS = [
+  'steam_api_timeout_seconds',
+  'jwt_expire_seconds',
+  'admin_jwt_expire_seconds',
+  'rate_limit_rpm_default',
+  'rate_limit_tpm_default',
+  'cooldown_strike_threshold',
+  'cooldown_duration_seconds',
+  'audit_sample_rate',
+  'max_images_per_request',
+  'max_image_bytes',
+  'max_audios_per_request',
+  'max_audio_bytes',
+  'admin_login_max_failures',
+  'admin_login_fail_window_seconds',
+  'admin_login_lockout_seconds',
+  'auth_ip_rpm_limit',
+] as const;
+
+type NumericParamKey = (typeof NUMERIC_PARAM_KEYS)[number];
+type NumericParamForm = Record<NumericParamKey, string>;
+
+function emptyNumericParams(): NumericParamForm {
+  return Object.fromEntries(NUMERIC_PARAM_KEYS.map((k) => [k, ''])) as NumericParamForm;
+}
+
 export function SettingsPage() {
   const queryClient = useQueryClient();
   const { replaceSessionToken } = useAuth();
@@ -60,22 +86,10 @@ export function SettingsPage() {
   const [steamApiBaseUrl, setSteamApiBaseUrl] = useState('');
   const [steamWebApiKey, setSteamWebApiKey] = useState('');
   const [clearSteamKey, setClearSteamKey] = useState(false);
-  const [steamTimeout, setSteamTimeout] = useState('');
-  const [jwtExpire, setJwtExpire] = useState('');
-  const [adminJwtExpire, setAdminJwtExpire] = useState('');
-  const [rpmDefault, setRpmDefault] = useState('');
-  const [tpmDefault, setTpmDefault] = useState('');
-  const [strikeThreshold, setStrikeThreshold] = useState('');
-  const [cooldownDuration, setCooldownDuration] = useState('');
-  const [auditSampleRate, setAuditSampleRate] = useState('');
-  const [maxImages, setMaxImages] = useState('');
-  const [maxImageBytes, setMaxImageBytes] = useState('');
-  const [maxAudios, setMaxAudios] = useState('');
-  const [maxAudioBytes, setMaxAudioBytes] = useState('');
-  const [adminMaxFailures, setAdminMaxFailures] = useState('');
-  const [adminFailWindow, setAdminFailWindow] = useState('');
-  const [adminLockoutSec, setAdminLockoutSec] = useState('');
-  const [authIpRpm, setAuthIpRpm] = useState('');
+  const [params, setParams] = useState<NumericParamForm>(emptyNumericParams);
+
+  const setParam = (key: NumericParamKey, value: string) =>
+    setParams((prev) => ({ ...prev, [key]: value }));
 
   const data = settingsQuery.data;
   const overriddenSet = new Set(data?.overridden_keys ?? []);
@@ -86,22 +100,11 @@ export function SettingsPage() {
     setSteamApiBaseUrl(data.editable.steam_api_base_url);
     setSteamWebApiKey('');
     setClearSteamKey(false);
-    setSteamTimeout(String(data.editable.steam_api_timeout_seconds));
-    setJwtExpire(String(data.editable.jwt_expire_seconds));
-    setAdminJwtExpire(String(data.editable.admin_jwt_expire_seconds));
-    setRpmDefault(String(data.editable.rate_limit_rpm_default));
-    setTpmDefault(String(data.editable.rate_limit_tpm_default));
-    setStrikeThreshold(String(data.editable.cooldown_strike_threshold));
-    setCooldownDuration(String(data.editable.cooldown_duration_seconds));
-    setAuditSampleRate(String(data.editable.audit_sample_rate));
-    setMaxImages(String(data.editable.max_images_per_request));
-    setMaxImageBytes(String(data.editable.max_image_bytes));
-    setMaxAudios(String(data.editable.max_audios_per_request));
-    setMaxAudioBytes(String(data.editable.max_audio_bytes));
-    setAdminMaxFailures(String(data.editable.admin_login_max_failures));
-    setAdminFailWindow(String(data.editable.admin_login_fail_window_seconds));
-    setAdminLockoutSec(String(data.editable.admin_login_lockout_seconds));
-    setAuthIpRpm(String(data.editable.auth_ip_rpm_limit));
+    setParams(
+      Object.fromEntries(
+        NUMERIC_PARAM_KEYS.map((k) => [k, String(data.editable[k])]),
+      ) as NumericParamForm,
+    );
   }, [data]);
 
   const credentialsMutation = useMutation({
@@ -151,24 +154,12 @@ export function SettingsPage() {
 
   const saveParamsMutation = useMutation({
     mutationFn: async () => {
+      const numericPayload = Object.fromEntries(
+        NUMERIC_PARAM_KEYS.map((k) => [k, Number(params[k])]),
+      ) as Record<NumericParamKey, number>;
       const payload: SystemSettingsUpdatePayload = {
+        ...numericPayload,
         steam_api_base_url: steamApiBaseUrl.trim(),
-        steam_api_timeout_seconds: Number(steamTimeout),
-        jwt_expire_seconds: Number(jwtExpire),
-        admin_jwt_expire_seconds: Number(adminJwtExpire),
-        rate_limit_rpm_default: Number(rpmDefault),
-        rate_limit_tpm_default: Number(tpmDefault),
-        cooldown_strike_threshold: Number(strikeThreshold),
-        cooldown_duration_seconds: Number(cooldownDuration),
-        audit_sample_rate: Number(auditSampleRate),
-        max_images_per_request: Number(maxImages),
-        max_image_bytes: Number(maxImageBytes),
-        max_audios_per_request: Number(maxAudios),
-        max_audio_bytes: Number(maxAudioBytes),
-        admin_login_max_failures: Number(adminMaxFailures),
-        admin_login_fail_window_seconds: Number(adminFailWindow),
-        admin_login_lockout_seconds: Number(adminLockoutSec),
-        auth_ip_rpm_limit: Number(authIpRpm),
         clear_steam_web_api_key: clearSteamKey,
       };
       if (!clearSteamKey && steamWebApiKey.trim()) {
@@ -396,8 +387,8 @@ export function SettingsPage() {
               <Input
                 type="number"
                 min={1}
-                value={rpmDefault}
-                onChange={(e) => setRpmDefault(e.target.value)}
+                value={params.rate_limit_rpm_default}
+                onChange={(e) => setParam('rate_limit_rpm_default', e.target.value)}
                 className="font-mono-num"
               />
             </div>
@@ -406,8 +397,8 @@ export function SettingsPage() {
               <Input
                 type="number"
                 min={100}
-                value={tpmDefault}
-                onChange={(e) => setTpmDefault(e.target.value)}
+                value={params.rate_limit_tpm_default}
+                onChange={(e) => setParam('rate_limit_tpm_default', e.target.value)}
                 className="font-mono-num"
               />
             </div>
@@ -416,8 +407,8 @@ export function SettingsPage() {
               <Input
                 type="number"
                 min={1}
-                value={strikeThreshold}
-                onChange={(e) => setStrikeThreshold(e.target.value)}
+                value={params.cooldown_strike_threshold}
+                onChange={(e) => setParam('cooldown_strike_threshold', e.target.value)}
                 className="font-mono-num"
               />
             </div>
@@ -426,14 +417,14 @@ export function SettingsPage() {
               <Input
                 type="number"
                 min={10}
-                value={cooldownDuration}
-                onChange={(e) => setCooldownDuration(e.target.value)}
+                value={params.cooldown_duration_seconds}
+                onChange={(e) => setParam('cooldown_duration_seconds', e.target.value)}
                 className="font-mono-num"
               />
             </div>
             <div className="space-y-1.5">
               {renderFieldLabel(
-                `抽样审计比例 (${(Number(auditSampleRate || 0) * 100).toFixed(1)}%)`,
+                `抽样审计比例 (${(Number(params.audit_sample_rate || 0) * 100).toFixed(1)}%)`,
                 'audit_sample_rate',
               )}
               <Input
@@ -441,8 +432,8 @@ export function SettingsPage() {
                 step="0.01"
                 min={0}
                 max={1}
-                value={auditSampleRate}
-                onChange={(e) => setAuditSampleRate(e.target.value)}
+                value={params.audit_sample_rate}
+                onChange={(e) => setParam('audit_sample_rate', e.target.value)}
                 className="font-mono-num"
               />
             </div>
@@ -452,8 +443,8 @@ export function SettingsPage() {
                 type="number"
                 min={60}
                 max={86400}
-                value={jwtExpire}
-                onChange={(e) => setJwtExpire(e.target.value)}
+                value={params.jwt_expire_seconds}
+                onChange={(e) => setParam('jwt_expire_seconds', e.target.value)}
                 className="font-mono-num"
               />
             </div>
@@ -463,8 +454,8 @@ export function SettingsPage() {
                 type="number"
                 min={60}
                 max={86400}
-                value={adminJwtExpire}
-                onChange={(e) => setAdminJwtExpire(e.target.value)}
+                value={params.admin_jwt_expire_seconds}
+                onChange={(e) => setParam('admin_jwt_expire_seconds', e.target.value)}
                 className="font-mono-num"
               />
             </div>
@@ -489,8 +480,8 @@ export function SettingsPage() {
                 type="number"
                 min={1}
                 max={100}
-                value={adminMaxFailures}
-                onChange={(e) => setAdminMaxFailures(e.target.value)}
+                value={params.admin_login_max_failures}
+                onChange={(e) => setParam('admin_login_max_failures', e.target.value)}
                 className="font-mono-num"
               />
             </div>
@@ -500,8 +491,8 @@ export function SettingsPage() {
                 type="number"
                 min={30}
                 max={86400}
-                value={adminFailWindow}
-                onChange={(e) => setAdminFailWindow(e.target.value)}
+                value={params.admin_login_fail_window_seconds}
+                onChange={(e) => setParam('admin_login_fail_window_seconds', e.target.value)}
                 className="font-mono-num"
               />
             </div>
@@ -511,8 +502,8 @@ export function SettingsPage() {
                 type="number"
                 min={30}
                 max={86400}
-                value={adminLockoutSec}
-                onChange={(e) => setAdminLockoutSec(e.target.value)}
+                value={params.admin_login_lockout_seconds}
+                onChange={(e) => setParam('admin_login_lockout_seconds', e.target.value)}
                 className="font-mono-num"
               />
             </div>
@@ -522,8 +513,8 @@ export function SettingsPage() {
                 type="number"
                 min={1}
                 max={10000}
-                value={authIpRpm}
-                onChange={(e) => setAuthIpRpm(e.target.value)}
+                value={params.auth_ip_rpm_limit}
+                onChange={(e) => setParam('auth_ip_rpm_limit', e.target.value)}
                 className="font-mono-num"
               />
             </div>
@@ -555,8 +546,8 @@ export function SettingsPage() {
                   step="0.5"
                   min={0.5}
                   max={120}
-                  value={steamTimeout}
-                  onChange={(e) => setSteamTimeout(e.target.value)}
+                  value={params.steam_api_timeout_seconds}
+                  onChange={(e) => setParam('steam_api_timeout_seconds', e.target.value)}
                   className="font-mono-num"
                 />
               </div>
@@ -597,21 +588,21 @@ export function SettingsPage() {
                   type="number"
                   min={1}
                   max={16}
-                  value={maxImages}
-                  onChange={(e) => setMaxImages(e.target.value)}
+                  value={params.max_images_per_request}
+                  onChange={(e) => setParam('max_images_per_request', e.target.value)}
                   className="font-mono-num"
                 />
               </div>
               <div className="space-y-1.5">
                 {renderFieldLabel(
-                  `单图最大字节 (${formatMiB(maxImageBytes)})`,
+                  `单图最大字节 (${formatMiB(params.max_image_bytes)})`,
                   'max_image_bytes',
                 )}
                 <Input
                   type="number"
                   min={1024}
-                  value={maxImageBytes}
-                  onChange={(e) => setMaxImageBytes(e.target.value)}
+                  value={params.max_image_bytes}
+                  onChange={(e) => setParam('max_image_bytes', e.target.value)}
                   className="font-mono-num"
                 />
               </div>
@@ -621,21 +612,21 @@ export function SettingsPage() {
                   type="number"
                   min={1}
                   max={8}
-                  value={maxAudios}
-                  onChange={(e) => setMaxAudios(e.target.value)}
+                  value={params.max_audios_per_request}
+                  onChange={(e) => setParam('max_audios_per_request', e.target.value)}
                   className="font-mono-num"
                 />
               </div>
               <div className="space-y-1.5">
                 {renderFieldLabel(
-                  `单音频最大字节 (${formatMiB(maxAudioBytes)})`,
+                  `单音频最大字节 (${formatMiB(params.max_audio_bytes)})`,
                   'max_audio_bytes',
                 )}
                 <Input
                   type="number"
                   min={1024}
-                  value={maxAudioBytes}
-                  onChange={(e) => setMaxAudioBytes(e.target.value)}
+                  value={params.max_audio_bytes}
+                  onChange={(e) => setParam('max_audio_bytes', e.target.value)}
                   className="font-mono-num"
                 />
               </div>

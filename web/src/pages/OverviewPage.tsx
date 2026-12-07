@@ -3,7 +3,6 @@ import { useQuery } from '@tanstack/react-query';
 import {
   Activity,
   CheckCircle2,
-  Coins,
   Cpu,
   DollarSign,
   RefreshCw,
@@ -36,6 +35,7 @@ import {
   formatLatency,
   formatPercent,
   formatUsd,
+  parsePositiveInt,
   toNumber,
 } from '@/lib/utils';
 import type {
@@ -72,6 +72,14 @@ const SORT_BY_LABELS: Record<SortByField, string> = {
   tokens: '按 Token 排序',
 };
 
+const AXIS_TICK = { fill: 'var(--chart-axis)', fontSize: 11 };
+const TOOLTIP_CONTENT_STYLE = {
+  backgroundColor: 'var(--popover)',
+  borderColor: 'var(--border)',
+  borderRadius: '8px',
+  fontSize: '12px',
+};
+
 function computeTimeRange(preset: TimePreset): { start_at?: string; end_at?: string } {
   if (preset === 'all') return {};
   const now = new Date();
@@ -102,10 +110,9 @@ export function OverviewPage() {
 
   const filterParams = useMemo(() => {
     const range = computeTimeRange(preset);
-    const parsedAppId = appIdInput.trim() ? Number(appIdInput.trim()) : undefined;
     return {
       ...range,
-      app_id: parsedAppId && Number.isInteger(parsedAppId) && parsedAppId > 0 ? parsedAppId : undefined,
+      app_id: parsePositiveInt(appIdInput),
       plugin_name: pluginInput.trim() || undefined,
       slot_name: slotInput.trim() || undefined,
       model_alias: modelInput.trim() || undefined,
@@ -348,9 +355,9 @@ export function OverviewPage() {
           <div className="inline-flex items-center rounded-lg border border-border bg-muted/50 p-0.5">
             {(
               [
-                { id: 'cost', label: '美元费用', icon: Coins },
-                { id: 'requests', label: '请求数', icon: Activity },
-                { id: 'tokens', label: 'Token 消耗', icon: Cpu },
+                { id: 'cost', label: '美元费用' },
+                { id: 'requests', label: '请求数' },
+                { id: 'tokens', label: 'Token 消耗' },
               ] as const
             ).map((tab) => (
               <button
@@ -387,26 +394,16 @@ export function OverviewPage() {
                       </linearGradient>
                     </defs>
                     <CartesianGrid strokeDasharray="3 3" stroke="var(--chart-grid)" vertical={false} />
-                    <XAxis
-                      dataKey="label"
-                      tick={{ fill: 'var(--chart-axis)', fontSize: 11 }}
-                      axisLine={false}
-                      tickLine={false}
-                    />
+                    <XAxis dataKey="label" tick={AXIS_TICK} axisLine={false} tickLine={false} />
                     <YAxis
-                      tick={{ fill: 'var(--chart-axis)', fontSize: 11 }}
+                      tick={AXIS_TICK}
                       axisLine={false}
                       tickLine={false}
                       tickFormatter={(v: number) => `$${v.toFixed(4)}`}
                       width={74}
                     />
                     <Tooltip
-                      contentStyle={{
-                        backgroundColor: 'var(--popover)',
-                        borderColor: 'var(--border)',
-                        borderRadius: '8px',
-                        fontSize: '12px',
-                      }}
+                      contentStyle={TOOLTIP_CONTENT_STYLE}
                       formatter={(val: number) => [formatUsd(val, 6), '费用 (USD)']}
                     />
                     <Area
@@ -420,50 +417,24 @@ export function OverviewPage() {
                 ) : trendMetric === 'requests' ? (
                   <BarChart data={chartSeries} margin={{ top: 8, right: 16, left: 6, bottom: 0 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="var(--chart-grid)" vertical={false} />
-                    <XAxis
-                      dataKey="label"
-                      tick={{ fill: 'var(--chart-axis)', fontSize: 11 }}
-                      axisLine={false}
-                      tickLine={false}
-                    />
-                    <YAxis
-                      tick={{ fill: 'var(--chart-axis)', fontSize: 11 }}
-                      axisLine={false}
-                      tickLine={false}
-                    />
-                    <Tooltip
-                      contentStyle={{
-                        backgroundColor: 'var(--popover)',
-                        borderColor: 'var(--border)',
-                        borderRadius: '8px',
-                        fontSize: '12px',
-                      }}
-                    />
+                    <XAxis dataKey="label" tick={AXIS_TICK} axisLine={false} tickLine={false} />
+                    <YAxis tick={AXIS_TICK} axisLine={false} tickLine={false} />
+                    <Tooltip contentStyle={TOOLTIP_CONTENT_STYLE} />
                     <Bar dataKey="success" name="成功请求" stackId="req" fill="var(--chart-2)" radius={[0, 0, 0, 0]} />
                     <Bar dataKey="failed" name="失败/取消" stackId="req" fill="var(--chart-4)" radius={[4, 4, 0, 0]} />
                   </BarChart>
                 ) : (
                   <BarChart data={chartSeries} margin={{ top: 8, right: 16, left: 6, bottom: 0 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="var(--chart-grid)" vertical={false} />
-                    <XAxis
-                      dataKey="label"
-                      tick={{ fill: 'var(--chart-axis)', fontSize: 11 }}
-                      axisLine={false}
-                      tickLine={false}
-                    />
+                    <XAxis dataKey="label" tick={AXIS_TICK} axisLine={false} tickLine={false} />
                     <YAxis
-                      tick={{ fill: 'var(--chart-axis)', fontSize: 11 }}
+                      tick={AXIS_TICK}
                       axisLine={false}
                       tickLine={false}
                       tickFormatter={(v: number) => formatCompact(v)}
                     />
                     <Tooltip
-                      contentStyle={{
-                        backgroundColor: 'var(--popover)',
-                        borderColor: 'var(--border)',
-                        borderRadius: '8px',
-                        fontSize: '12px',
-                      }}
+                      contentStyle={TOOLTIP_CONTENT_STYLE}
                       formatter={(val: number, name: string) => [formatInt(val), name]}
                     />
                     <Bar dataKey="promptTokens" name="输入 Token" stackId="tok" fill="var(--chart-1)" />
@@ -523,7 +494,7 @@ export function OverviewPage() {
                     <CartesianGrid strokeDasharray="3 3" stroke="var(--chart-grid)" horizontal={false} />
                     <XAxis
                       type="number"
-                      tick={{ fill: 'var(--chart-axis)', fontSize: 11 }}
+                      tick={AXIS_TICK}
                       axisLine={false}
                       tickLine={false}
                       tickFormatter={(v: number) =>
@@ -534,17 +505,12 @@ export function OverviewPage() {
                       type="category"
                       dataKey="key"
                       width={110}
-                      tick={{ fill: 'var(--chart-axis)', fontSize: 11 }}
+                      tick={AXIS_TICK}
                       axisLine={false}
                       tickLine={false}
                     />
                     <Tooltip
-                      contentStyle={{
-                        backgroundColor: 'var(--popover)',
-                        borderColor: 'var(--border)',
-                        borderRadius: '8px',
-                        fontSize: '12px',
-                      }}
+                      contentStyle={TOOLTIP_CONTENT_STYLE}
                       formatter={(val: number) => [
                         sortBy === 'cost' ? formatUsd(val, 6) : formatInt(val),
                         SORT_BY_LABELS[sortBy],

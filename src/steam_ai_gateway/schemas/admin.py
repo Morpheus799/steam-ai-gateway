@@ -2,7 +2,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from steam_ai_gateway.schemas.common import StrictRequestModel
 
@@ -221,7 +221,7 @@ class PluginConfigItemResponse(BaseModel):
     max_concurrent_sessions: int
     is_active: bool
     loaded: bool
-    package_format: Literal["py", "zip", "manual"] | None
+    package_format: Literal["py", "zip"] | None
     source_filename: str | None
     has_icon: bool
     icon_etag: str | None
@@ -281,6 +281,8 @@ class PluginBindingUpdateRequest(StrictRequestModel):
 
 
 class PlayerItemResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: int
     app_id: int
     steam_id: str
@@ -308,6 +310,8 @@ class PlayerUpdateRequest(StrictRequestModel):
 
 
 class PlayerBanItemResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: int
     app_id: int
     steam_id: str
@@ -346,6 +350,8 @@ class PlayerBanUnbanResponse(BaseModel):
 
 
 class UsageLogItemResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: int
     request_id: str
     app_id: int
@@ -371,6 +377,8 @@ class PaginatedUsageLogsResponse(BaseModel):
 
 
 class AuditLogItemResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: int
     app_id: int
     request_id: str
@@ -475,6 +483,8 @@ class SystemSettingsUpdateRequest(StrictRequestModel):
 
 
 class LockedIpItemResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     ip: str
     ttl_seconds: int
     reason: str

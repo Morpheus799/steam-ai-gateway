@@ -165,7 +165,6 @@ class PluginRegistry:
         self._owns_temp_runtime = runtime_dir is None
         self._temp_dir_obj: tempfile.TemporaryDirectory[str] | None = None
         self._plugins: dict[str, GamePlugin] = {}
-        self._manual_plugins: dict[str, GamePlugin] = {}
         self._entries_by_path: dict[Path, LoadedPluginEntry] = {}
 
     def _ensure_runtime_dir(self) -> Path:
@@ -264,14 +263,6 @@ class PluginRegistry:
             self._temp_dir_obj.cleanup()
             self._temp_dir_obj = None
 
-    def register(self, plugin: GamePlugin) -> None:
-        manifest = self._validate_plugin(plugin)
-        name = manifest.name.strip()
-        if name in self._plugins:
-            raise ValueError(f"Duplicate plugin name: '{name}'")
-        self._manual_plugins[name] = plugin
-        self._plugins[name] = plugin
-
     def get(self, plugin_name: str) -> GamePlugin:
         plugin = self._plugins.get(plugin_name)
         if plugin is None:
@@ -306,13 +297,9 @@ class PluginRegistry:
         entry = self._find_entry_by_name(plugin_name)
         return entry.plugin_dir if entry is not None else None
 
-    def get_package_format(self, plugin_name: str) -> Literal["py", "zip", "manual"] | None:
+    def get_package_format(self, plugin_name: str) -> Literal["py", "zip"] | None:
         entry = self._find_entry_by_name(plugin_name)
-        if entry is not None:
-            return entry.package_format
-        if plugin_name in self._manual_plugins:
-            return "manual"
-        return None
+        return entry.package_format if entry is not None else None
 
     def load_from_directory(self, directory: Path) -> list[str]:
         result = self.reload_from_directory(directory)
@@ -325,7 +312,7 @@ class PluginRegistry:
             old_entries = list(self._entries_by_path.values())
             removed = tuple(sorted(entry.plugin_name for entry in old_entries))
             self._entries_by_path = {}
-            self._plugins = dict(self._manual_plugins)
+            self._plugins = {}
             for old in old_entries:
                 _cleanup_sys_modules(old.module_prefix)
                 _cleanup_dir(old.extract_dir)
@@ -334,7 +321,7 @@ class PluginRegistry:
             raise ValueError(f"Plugins path is not a directory: {directory}")
 
         next_by_path: dict[Path, LoadedPluginEntry] = {}
-        next_by_name: dict[str, GamePlugin] = dict(self._manual_plugins)
+        next_by_name: dict[str, GamePlugin] = {}
         added: list[str] = []
         updated: list[str] = []
         unchanged: list[str] = []
@@ -358,53 +345,49 @@ class PluginRegistry:
                 if old_entry is not None and old_entry.sha256 == digest:
                     entry = old_entry
                     unchanged.append(entry.plugin_name)
-                elif resolved.suffix.lower() == ".py":
-                    plugin = self._load_py_plugin_from_bytes(resolved, source_bytes)
-                    manifest = self._validate_plugin(plugin)
-                    name = manifest.name.strip()
-                    entry = LoadedPluginEntry(
-                        file_path=resolved,
-                        sha256=digest,
-                        plugin_name=name,
-                        plugin=plugin,
-                        package_format="py",
-                        plugin_dir=resolved.parent,
-                    )
-                    if old_entry is None:
-                        added.append(name)
-                    else:
-                        updated.append(name)
                 else:
-                    runtime_root = self._ensure_runtime_dir()
-                    extract_dir = runtime_root / f"{_sanitize_ident(resolved.stem)}_{digest[:12]}"
-                    _cleanup_dir(extract_dir)
-                    staged_dirs.append(extract_dir)
-                    _safe_extract_zip(source_bytes, extract_dir, zip_name=resolved.name)
-                    icon = _load_icon_from_dir(extract_dir, zip_name=resolved.name)
-                    plugin, pkg_prefix = self._load_zip_main_module(
-                        extract_dir,
-                        stem=resolved.stem,
-                        digest=digest,
-                        zip_name=resolved.name,
-                    )
-                    staged_prefixes.append(pkg_prefix)
-                    manifest = self._validate_plugin(plugin)
-                    name = manifest.name.strip()
-                    entry = LoadedPluginEntry(
-                        file_path=resolved,
-                        sha256=digest,
-                        plugin_name=name,
-                        plugin=plugin,
-                        package_format="zip",
-                        plugin_dir=extract_dir,
-                        extract_dir=extract_dir,
-                        module_prefix=pkg_prefix,
-                        icon=icon,
-                    )
-                    if old_entry is None:
-                        added.append(name)
+                    if resolved.suffix.lower() == ".py":
+                        plugin = self._load_py_plugin_from_bytes(resolved, source_bytes)
+                        manifest = self._validate_plugin(plugin)
+                        name = manifest.name.strip()
+                        entry = LoadedPluginEntry(
+                            file_path=resolved,
+                            sha256=digest,
+                            plugin_name=name,
+                            plugin=plugin,
+                            package_format="py",
+                            plugin_dir=resolved.parent,
+                        )
                     else:
-                        updated.append(name)
+                        runtime_root = self._ensure_runtime_dir()
+                        extract_dir = (
+                            runtime_root / f"{_sanitize_ident(resolved.stem)}_{digest[:12]}"
+                        )
+                        _cleanup_dir(extract_dir)
+                        staged_dirs.append(extract_dir)
+                        _safe_extract_zip(source_bytes, extract_dir, zip_name=resolved.name)
+                        icon = _load_icon_from_dir(extract_dir, zip_name=resolved.name)
+                        plugin, pkg_prefix = self._load_zip_main_module(
+                            extract_dir,
+                            stem=resolved.stem,
+                            digest=digest,
+                            zip_name=resolved.name,
+                        )
+                        staged_prefixes.append(pkg_prefix)
+                        manifest = self._validate_plugin(plugin)
+                        name = manifest.name.strip()
+                        entry = LoadedPluginEntry(
+                            file_path=resolved,
+                            sha256=digest,
+                            plugin_name=name,
+                            plugin=plugin,
+                            package_format="zip",
+                            plugin_dir=extract_dir,
+                            extract_dir=extract_dir,
+                            module_prefix=pkg_prefix,
+                            icon=icon,
+                        )
+                    (added if old_entry is None else updated).append(name)
 
                 if entry.plugin_name in next_by_name:
                     raise ValueError(f"Duplicate plugin name: '{entry.plugin_name}'")

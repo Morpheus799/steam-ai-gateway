@@ -12,7 +12,6 @@ class AdminAuth(AuthenticationBackend):
     """独立于玩家 JWT 体系的管理后台会话认证（支持运行时凭据热更新与 IP 失败锁定）。"""
 
     def __init__(self, settings: Settings) -> None:
-        self._settings = settings
         super().__init__(
             secret_key=settings.admin_session_secret.get_secret_value(),
             https_only=(settings.app_env == "prod"),

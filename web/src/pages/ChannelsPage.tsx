@@ -164,41 +164,12 @@ export function ChannelsPage() {
         throw new Error('输出单价必须为非负数字');
       }
 
-      if (editing) {
-        const payload: ProviderChannelUpdatePayload = {
-          name: form.name.trim(),
-          model_alias: form.model_alias.trim(),
-          provider_protocol: form.provider_protocol,
-          upstream_model: form.upstream_model.trim(),
-          api_base: form.api_base.trim() || null,
-          priority,
-          weight,
-          rpm_limit: rpm,
-          tpm_limit: tpm,
-          timeout_seconds: timeoutSeconds,
-          input_price_per_1m_usd: inPrice,
-          output_price_per_1m_usd: outPrice,
-          is_active: form.is_active,
-        };
-        if (form.api_key.trim()) {
-          payload.api_key = form.api_key.trim();
-        }
-        return apiRequest<ProviderChannel>(`/api/admin/channels/${editing.id}`, {
-          method: 'PATCH',
-          body: payload,
-        });
-      }
-
-      if (!form.api_key.trim()) {
-        throw new Error('新增渠道时必须填写 API Key');
-      }
-      const payload: ProviderChannelCreatePayload = {
+      const baseFields = {
         name: form.name.trim(),
         model_alias: form.model_alias.trim(),
         provider_protocol: form.provider_protocol,
         upstream_model: form.upstream_model.trim(),
         api_base: form.api_base.trim() || null,
-        api_key: form.api_key.trim(),
         priority,
         weight,
         rpm_limit: rpm,
@@ -208,6 +179,22 @@ export function ChannelsPage() {
         output_price_per_1m_usd: outPrice,
         is_active: form.is_active,
       };
+      const trimmedKey = form.api_key.trim();
+
+      if (editing) {
+        const payload: ProviderChannelUpdatePayload = trimmedKey
+          ? { ...baseFields, api_key: trimmedKey }
+          : baseFields;
+        return apiRequest<ProviderChannel>(`/api/admin/channels/${editing.id}`, {
+          method: 'PATCH',
+          body: payload,
+        });
+      }
+
+      if (!trimmedKey) {
+        throw new Error('新增渠道时必须填写 API Key');
+      }
+      const payload: ProviderChannelCreatePayload = { ...baseFields, api_key: trimmedKey };
       return apiRequest<ProviderChannel>('/api/admin/channels', {
         method: 'POST',
         body: payload,

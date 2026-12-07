@@ -76,6 +76,7 @@ from steam_ai_gateway.schemas.admin import (
 from steam_ai_gateway.services.ban import BanService
 from steam_ai_gateway.services.ip_guard import IpGuardService, extract_client_ip
 from steam_ai_gateway.services.settings_store import (
+    EDITABLE_RUNTIME_KEYS,
     RuntimeSettingsService,
     verify_current_admin_credentials,
 )
@@ -85,6 +86,9 @@ router = APIRouter(prefix="/api/admin", tags=["admin"])
 MAX_PLUGIN_UPLOAD_BYTES = 20 * 1024 * 1024
 _PLUGIN_UPLOAD_CHUNK_SIZE = 65_536
 _FORBIDDEN_FILENAME_CHARS = frozenset({"/", "\\", "\x00", "\r", "\n", '"', "'", ";"})
+_DIRECT_SETTING_KEYS: tuple[str, ...] = tuple(
+    k for k in EDITABLE_RUNTIME_KEYS if k not in ("steam_api_base_url", "steam_web_api_key")
+)
 
 
 def _validate_plugin_upload_filename(raw_filename: str | None) -> str:
@@ -156,6 +160,15 @@ def _build_attachment_disposition(filename: str) -> str:
     return f"attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{encoded}"
 
 
+def _validate_time_range(start_at: datetime | None, end_at: datetime | None) -> None:
+    if start_at is not None and end_at is not None and to_utc(start_at) > to_utc(end_at):
+        raise GatewayError(
+            status_code=422,
+            code="VALIDATION_ERROR",
+            message="start_at must be less than or equal to end_at",
+        )
+
+
 def _build_stats_filter(
     *,
     start_at: datetime | None,
@@ -166,12 +179,7 @@ def _build_stats_filter(
     slot_name: str | None,
     model_alias: str | None,
 ) -> StatsFilter:
-    if start_at is not None and end_at is not None and to_utc(start_at) > to_utc(end_at):
-        raise GatewayError(
-            status_code=422,
-            code="VALIDATION_ERROR",
-            message="start_at must be less than or equal to end_at",
-        )
+    _validate_time_range(start_at, end_at)
     return StatsFilter(
         start_at=start_at,
         end_at=end_at,
@@ -188,6 +196,89 @@ def _normalize_optional_str(value: str | None) -> str | None:
         return None
     stripped = value.strip()
     return stripped if stripped else None
+
+
+def _apply_patch_fields(
+    target: Any,
+    payload: Any,
+    *,
+    non_null_fields: tuple[str, ...] = (),
+    nullable_fields: tuple[str, ...] = (),
+    strip_fields: tuple[str, ...] = (),
+) -> None:
+    fields = payload.model_fields_set
+    for name in strip_fields:
+        if name in fields:
+            val = getattr(payload, name)
+            if val is not None:
+                setattr(target, name, val.strip())
+    for name in non_null_fields:
+        if name in fields:
+            val = getattr(payload, name)
+            if val is not None:
+                setattr(target, name, val)
+    for name in nullable_fields:
+        if name in fields:
+            setattr(target, name, getattr(payload, name))
+
+
+def _resolve_safe_plugin_file(file_path: Path, plugins_dir: Path, *, action: str) -> Path:
+    if file_path.is_symlink():
+        raise GatewayError(
+            status_code=400,
+            code="UNSAFE_PLUGIN_PATH",
+            message=f"Refusing to {action} symlink plugin file '{file_path.name}'",
+        )
+    resolved_file = file_path.resolve()
+    if resolved_file.parent != plugins_dir or resolved_file.suffix.lower() not in (".py", ".zip"):
+        raise GatewayError(
+            status_code=400,
+            code="UNSAFE_PLUGIN_PATH",
+            message=f"Plugin file '{resolved_file.name}' is outside plugins directory",
+        )
+    return resolved_file
+
+
+async def _list_model_aliases(session: DbSession) -> list[str]:
+    stmt = (
+        select(ProviderChannel.model_alias).distinct().order_by(ProviderChannel.model_alias.asc())
+    )
+    return [str(val) for val in (await session.execute(stmt)).scalars().all()]
+
+
+async def _paginate_query(
+    session: DbSession,
+    model: Any,
+    conditions: list[ColumnElement[bool]],
+    *,
+    order_by: tuple[Any, ...],
+    page: int,
+    page_size: int,
+) -> tuple[list[Any], int]:
+    total = int(
+        (await session.execute(select(func.count(model.id)).where(*conditions))).scalar_one()
+    )
+    stmt = (
+        select(model)
+        .where(*conditions)
+        .order_by(*order_by)
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    )
+    rows = list((await session.execute(stmt)).scalars().all())
+    return rows, total
+
+
+def _build_ban_service(request: Request, session: DbSession) -> BanService:
+    return BanService(
+        session=session,
+        redis_client=request.app.state.redis_client,
+        settings=request.app.state.settings,
+    )
+
+
+def _build_ip_guard(request: Request) -> IpGuardService:
+    return IpGuardService(request.app.state.redis_client, request.app.state.settings)
 
 
 def _serialize_channel(ch: ProviderChannel) -> ProviderChannelResponse:
@@ -280,75 +371,6 @@ def _serialize_plugin_config(
     )
 
 
-def _serialize_player(player: Player) -> PlayerItemResponse:
-    return PlayerItemResponse(
-        id=player.id,
-        app_id=player.app_id,
-        steam_id=player.steam_id,
-        total_requests=player.total_requests,
-        total_prompt_tokens=player.total_prompt_tokens,
-        total_completion_tokens=player.total_completion_tokens,
-        total_cost_usd=player.total_cost_usd,
-        quota_limit_usd=player.quota_limit_usd,
-        last_login_at=player.last_login_at,
-        is_active=player.is_active,
-        created_at=player.created_at,
-        updated_at=player.updated_at,
-    )
-
-
-def _serialize_ban(ban: PlayerBan) -> PlayerBanItemResponse:
-    return PlayerBanItemResponse(
-        id=ban.id,
-        app_id=ban.app_id,
-        steam_id=ban.steam_id,
-        ban_type=ban.ban_type,
-        reason=ban.reason,
-        operator=ban.operator,
-        expire_at=ban.expire_at,
-        is_active=ban.is_active,
-        created_at=ban.created_at,
-        updated_at=ban.updated_at,
-    )
-
-
-def _serialize_usage_log(log: UsageLog) -> UsageLogItemResponse:
-    return UsageLogItemResponse(
-        id=log.id,
-        request_id=log.request_id,
-        app_id=log.app_id,
-        steam_id=log.steam_id,
-        plugin_name=log.plugin_name,
-        slot_name=log.slot_name,
-        model_alias=log.model_alias,
-        channel_name=log.channel_name,
-        status=log.status,
-        prompt_tokens=log.prompt_tokens,
-        completion_tokens=log.completion_tokens,
-        cost_usd=log.cost_usd,
-        latency_ms=log.latency_ms,
-        ttft_ms=log.ttft_ms,
-        created_at=log.created_at,
-    )
-
-
-def _serialize_audit_log(log: AuditLog) -> AuditLogItemResponse:
-    return AuditLogItemResponse(
-        id=log.id,
-        app_id=log.app_id,
-        request_id=log.request_id,
-        steam_id=log.steam_id,
-        plugin_name=log.plugin_name,
-        event_type=log.event_type,
-        matched_rule=log.matched_rule,
-        player_input=log.player_input,
-        model_output=log.model_output,
-        prompt_tokens=log.prompt_tokens,
-        completion_tokens=log.completion_tokens,
-        created_at=log.created_at,
-    )
-
-
 async def _reload_router_channels(request: Request, session: DbSession) -> None:
     active_channels = await ProviderChannelRepository(session).list_active()
     request.app.state.llm_router.reload_channels(active_channels)
@@ -364,7 +386,7 @@ async def admin_login(
 ) -> AdminLoginResponse:
     settings = request.app.state.settings
     client_ip = extract_client_ip(request, settings)
-    guard = IpGuardService(request.app.state.redis_client, settings)
+    guard = _build_ip_guard(request)
     await guard.ensure_admin_login_allowed(client_ip)
 
     if not verify_current_admin_credentials(request.app, payload.username, payload.password):
@@ -521,10 +543,7 @@ async def list_channels(
         )
     )
     channels = list((await session.execute(stmt)).scalars().all())
-    aliases_stmt = (
-        select(ProviderChannel.model_alias).distinct().order_by(ProviderChannel.model_alias.asc())
-    )
-    aliases = [str(val) for val in (await session.execute(aliases_stmt)).scalars().all()]
+    aliases = await _list_model_aliases(session)
     return ProviderChannelListResponse(
         items=[_serialize_channel(ch) for ch in channels],
         model_aliases=aliases,
@@ -589,35 +608,26 @@ async def update_channel(
     if channel is None:
         raise NotFoundError(f"Provider channel {channel_id} not found")
 
+    _apply_patch_fields(
+        channel,
+        payload,
+        strip_fields=("name", "model_alias", "upstream_model"),
+        non_null_fields=(
+            "provider_protocol",
+            "priority",
+            "weight",
+            "timeout_seconds",
+            "input_price_per_1m_usd",
+            "output_price_per_1m_usd",
+            "is_active",
+        ),
+        nullable_fields=("rpm_limit", "tpm_limit"),
+    )
     fields = payload.model_fields_set
-    if "name" in fields and payload.name is not None:
-        channel.name = payload.name.strip()
-    if "model_alias" in fields and payload.model_alias is not None:
-        channel.model_alias = payload.model_alias.strip()
-    if "provider_protocol" in fields and payload.provider_protocol is not None:
-        channel.provider_protocol = payload.provider_protocol
-    if "upstream_model" in fields and payload.upstream_model is not None:
-        channel.upstream_model = payload.upstream_model.strip()
     if "api_base" in fields:
         channel.api_base = _normalize_optional_str(payload.api_base)
     if "api_key" in fields and payload.api_key is not None and payload.api_key.strip():
         channel.api_key = payload.api_key.strip()
-    if "priority" in fields and payload.priority is not None:
-        channel.priority = payload.priority
-    if "weight" in fields and payload.weight is not None:
-        channel.weight = payload.weight
-    if "rpm_limit" in fields:
-        channel.rpm_limit = payload.rpm_limit
-    if "tpm_limit" in fields:
-        channel.tpm_limit = payload.tpm_limit
-    if "timeout_seconds" in fields and payload.timeout_seconds is not None:
-        channel.timeout_seconds = payload.timeout_seconds
-    if "input_price_per_1m_usd" in fields and payload.input_price_per_1m_usd is not None:
-        channel.input_price_per_1m_usd = payload.input_price_per_1m_usd
-    if "output_price_per_1m_usd" in fields and payload.output_price_per_1m_usd is not None:
-        channel.output_price_per_1m_usd = payload.output_price_per_1m_usd
-    if "is_active" in fields and payload.is_active is not None:
-        channel.is_active = payload.is_active
 
     try:
         await session.commit()
@@ -717,11 +727,7 @@ async def list_plugins(
         .order_by(PluginConfig.app_id.asc(), PluginConfig.plugin_name.asc())
     )
     configs = list((await session.execute(stmt)).scalars().all())
-
-    aliases_stmt = (
-        select(ProviderChannel.model_alias).distinct().order_by(ProviderChannel.model_alias.asc())
-    )
-    aliases = [str(val) for val in (await session.execute(aliases_stmt)).scalars().all()]
+    aliases = await _list_model_aliases(session)
 
     return PluginListResponse(
         items=[_serialize_plugin_config(cfg, registry, manifest_map) for cfg in configs],
@@ -748,30 +754,22 @@ async def update_plugin_config(
     if config is None:
         raise NotFoundError(f"Plugin config {plugin_config_id} not found")
 
-    fields = payload.model_fields_set
-    if "is_active" in fields and payload.is_active is not None:
-        config.is_active = payload.is_active
-    if "max_input_chars" in fields and payload.max_input_chars is not None:
-        config.max_input_chars = payload.max_input_chars
-    if "max_llm_calls_per_request" in fields and payload.max_llm_calls_per_request is not None:
-        config.max_llm_calls_per_request = payload.max_llm_calls_per_request
-    if "context_mode" in fields and payload.context_mode is not None:
-        config.context_mode = payload.context_mode
-    if "max_history_turns" in fields and payload.max_history_turns is not None:
-        config.max_history_turns = payload.max_history_turns
-    if "max_total_turns" in fields and payload.max_total_turns is not None:
-        config.max_total_turns = payload.max_total_turns
-    if "session_idle_ttl_seconds" in fields and payload.session_idle_ttl_seconds is not None:
-        config.session_idle_ttl_seconds = payload.session_idle_ttl_seconds
-    if (
-        "session_max_lifetime_seconds" in fields
-        and payload.session_max_lifetime_seconds is not None
-    ):
-        config.session_max_lifetime_seconds = payload.session_max_lifetime_seconds
-    if "max_concurrent_sessions" in fields and payload.max_concurrent_sessions is not None:
-        config.max_concurrent_sessions = payload.max_concurrent_sessions
-    if "plugin_settings" in fields:
-        config.plugin_settings = payload.plugin_settings
+    _apply_patch_fields(
+        config,
+        payload,
+        non_null_fields=(
+            "is_active",
+            "max_input_chars",
+            "max_llm_calls_per_request",
+            "context_mode",
+            "max_history_turns",
+            "max_total_turns",
+            "session_idle_ttl_seconds",
+            "session_max_lifetime_seconds",
+            "max_concurrent_sessions",
+        ),
+        nullable_fields=("plugin_settings",),
+    )
 
     await session.commit()
     await session.refresh(config)
@@ -800,25 +798,19 @@ async def update_plugin_binding(
     if binding is None or binding.plugin_config_id != plugin_config_id:
         raise NotFoundError(f"Plugin binding {binding_id} not found")
 
-    fields = payload.model_fields_set
-    if "model_alias" in fields and payload.model_alias is not None:
-        binding.model_alias = payload.model_alias.strip()
-    if "temperature" in fields and payload.temperature is not None:
-        binding.temperature = payload.temperature
-    if "max_tokens" in fields and payload.max_tokens is not None:
-        binding.max_tokens = payload.max_tokens
-    if "response_schema" in fields:
-        binding.response_schema = payload.response_schema
-    if "rpm_limit" in fields:
-        binding.rpm_limit = payload.rpm_limit
-    if "tpm_limit" in fields:
-        binding.tpm_limit = payload.tpm_limit
-    if "max_input_chars" in fields:
-        binding.max_input_chars = payload.max_input_chars
-    if "risk_config" in fields:
-        binding.risk_config = payload.risk_config
-    if "is_active" in fields and payload.is_active is not None:
-        binding.is_active = payload.is_active
+    _apply_patch_fields(
+        binding,
+        payload,
+        strip_fields=("model_alias",),
+        non_null_fields=("temperature", "max_tokens", "is_active"),
+        nullable_fields=(
+            "response_schema",
+            "rpm_limit",
+            "tpm_limit",
+            "max_input_chars",
+            "risk_config",
+        ),
+    )
 
     await session.commit()
     await session.refresh(binding)
@@ -862,22 +854,7 @@ async def delete_plugin(
     target_file: Path | None = None
 
     if file_path is not None:
-        if file_path.is_symlink():
-            raise GatewayError(
-                status_code=400,
-                code="UNSAFE_PLUGIN_PATH",
-                message=f"Refusing to delete symlink plugin file '{file_path.name}'",
-            )
-        resolved_file = file_path.resolve()
-        if resolved_file.parent != plugins_dir or resolved_file.suffix.lower() not in (
-            ".py",
-            ".zip",
-        ):
-            raise GatewayError(
-                status_code=400,
-                code="UNSAFE_PLUGIN_PATH",
-                message=f"Plugin file '{resolved_file.name}' is outside plugins directory",
-            )
+        resolved_file = _resolve_safe_plugin_file(file_path, plugins_dir, action="delete")
         if resolved_file.is_file():
             target_file = resolved_file
             backup_bytes = resolved_file.read_bytes()
@@ -1022,19 +999,7 @@ async def download_plugin(
     file_path = registry.get_file_path(plugin_name)
     if file_path is None:
         raise NotFoundError(f"Downloadable source file for plugin '{plugin_name}' not found")
-    if file_path.is_symlink():
-        raise GatewayError(
-            status_code=400,
-            code="UNSAFE_PLUGIN_PATH",
-            message=f"Refusing to read symlink plugin file '{file_path.name}'",
-        )
-    resolved_file = file_path.resolve()
-    if resolved_file.parent != plugins_dir or resolved_file.suffix.lower() not in (".py", ".zip"):
-        raise GatewayError(
-            status_code=400,
-            code="UNSAFE_PLUGIN_PATH",
-            message=f"Plugin file '{resolved_file.name}' is outside plugins directory",
-        )
+    resolved_file = _resolve_safe_plugin_file(file_path, plugins_dir, action="read")
     if not resolved_file.is_file():
         raise NotFoundError(f"Plugin file '{resolved_file.name}' does not exist on disk")
 
@@ -1094,26 +1059,22 @@ async def list_players(
     if is_active is not None:
         conditions.append(Player.is_active.is_(is_active))
 
-    total = int(
-        (await session.execute(select(func.count(Player.id)).where(*conditions))).scalar_one()
-    )
     order_col_map: dict[PlayerSortField, Any] = {
         "created_at": Player.created_at,
         "last_login_at": Player.last_login_at,
         "total_cost_usd": Player.total_cost_usd,
         "total_requests": Player.total_requests,
     }
-    order_col = order_col_map[sort_by]
-    stmt = (
-        select(Player)
-        .where(*conditions)
-        .order_by(desc(order_col), Player.id.desc())
-        .offset((page - 1) * page_size)
-        .limit(page_size)
+    players, total = await _paginate_query(
+        session,
+        Player,
+        conditions,
+        order_by=(desc(order_col_map[sort_by]), Player.id.desc()),
+        page=page,
+        page_size=page_size,
     )
-    players = list((await session.execute(stmt)).scalars().all())
     return PaginatedPlayersResponse(
-        items=[_serialize_player(p) for p in players],
+        items=[PlayerItemResponse.model_validate(p) for p in players],
         total=total,
         page=page,
         page_size=page_size,
@@ -1137,17 +1098,14 @@ async def update_player(
         player.quota_limit_usd = payload.quota_limit_usd
 
     if "is_active" in fields and payload.is_active is not None:
-        ban_service = BanService(
-            session=session,
-            redis_client=request.app.state.redis_client,
-            settings=request.app.state.settings,
+        await _build_ban_service(request, session).sync_player_active_state(
+            player=player, is_active=payload.is_active
         )
-        await ban_service.sync_player_active_state(player=player, is_active=payload.is_active)
     else:
         await session.commit()
 
     await session.refresh(player)
-    return _serialize_player(player)
+    return PlayerItemResponse.model_validate(player)
 
 
 @router.get("/bans", response_model=PaginatedBansResponse)
@@ -1171,19 +1129,16 @@ async def list_bans(
     if ban_type and ban_type.strip():
         conditions.append(PlayerBan.ban_type == ban_type.strip())
 
-    total = int(
-        (await session.execute(select(func.count(PlayerBan.id)).where(*conditions))).scalar_one()
+    bans, total = await _paginate_query(
+        session,
+        PlayerBan,
+        conditions,
+        order_by=(PlayerBan.created_at.desc(), PlayerBan.id.desc()),
+        page=page,
+        page_size=page_size,
     )
-    stmt = (
-        select(PlayerBan)
-        .where(*conditions)
-        .order_by(PlayerBan.created_at.desc(), PlayerBan.id.desc())
-        .offset((page - 1) * page_size)
-        .limit(page_size)
-    )
-    bans = list((await session.execute(stmt)).scalars().all())
     return PaginatedBansResponse(
-        items=[_serialize_ban(b) for b in bans],
+        items=[PlayerBanItemResponse.model_validate(b) for b in bans],
         total=total,
         page=page,
         page_size=page_size,
@@ -1204,12 +1159,7 @@ async def create_ban(
             message="duration_seconds is required for temporary bans",
         )
     duration = payload.duration_seconds if payload.ban_type == "temporary" else None
-    ban_service = BanService(
-        session=session,
-        redis_client=request.app.state.redis_client,
-        settings=request.app.state.settings,
-    )
-    ban = await ban_service.ban_player(
+    ban = await _build_ban_service(request, session).ban_player(
         app_id=payload.app_id,
         steam_id=payload.steam_id.strip(),
         reason=payload.reason.strip(),
@@ -1218,7 +1168,7 @@ async def create_ban(
         operator=current_admin.username,
     )
     await session.refresh(ban)
-    return _serialize_ban(ban)
+    return PlayerBanItemResponse.model_validate(ban)
 
 
 @router.post("/bans/{ban_id}/unban", response_model=PlayerBanUnbanResponse)
@@ -1231,12 +1181,9 @@ async def unban_player_by_record(
     ban = await session.get(PlayerBan, ban_id)
     if ban is None:
         raise NotFoundError(f"Ban record {ban_id} not found")
-    ban_service = BanService(
-        session=session,
-        redis_client=request.app.state.redis_client,
-        settings=request.app.state.settings,
+    deactivated = await _build_ban_service(request, session).unban_player(
+        app_id=ban.app_id, steam_id=ban.steam_id
     )
-    deactivated = await ban_service.unban_player(app_id=ban.app_id, steam_id=ban.steam_id)
     return PlayerBanUnbanResponse(
         ban_id=ban_id,
         app_id=ban.app_id,
@@ -1265,12 +1212,7 @@ async def list_usage_logs(
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 25,
 ) -> PaginatedUsageLogsResponse:
-    if start_at is not None and end_at is not None and to_utc(start_at) > to_utc(end_at):
-        raise GatewayError(
-            status_code=422,
-            code="VALIDATION_ERROR",
-            message="start_at must be less than or equal to end_at",
-        )
+    _validate_time_range(start_at, end_at)
     conditions: list[ColumnElement[bool]] = []
     if request_id and request_id.strip():
         conditions.append(UsageLog.request_id.ilike(f"%{request_id.strip()}%"))
@@ -1293,19 +1235,16 @@ async def list_usage_logs(
     if end_at is not None:
         conditions.append(UsageLog.created_at <= to_utc(end_at))
 
-    total = int(
-        (await session.execute(select(func.count(UsageLog.id)).where(*conditions))).scalar_one()
+    rows, total = await _paginate_query(
+        session,
+        UsageLog,
+        conditions,
+        order_by=(UsageLog.created_at.desc(), UsageLog.id.desc()),
+        page=page,
+        page_size=page_size,
     )
-    stmt = (
-        select(UsageLog)
-        .where(*conditions)
-        .order_by(UsageLog.created_at.desc(), UsageLog.id.desc())
-        .offset((page - 1) * page_size)
-        .limit(page_size)
-    )
-    rows = list((await session.execute(stmt)).scalars().all())
     return PaginatedUsageLogsResponse(
-        items=[_serialize_usage_log(r) for r in rows],
+        items=[UsageLogItemResponse.model_validate(r) for r in rows],
         total=total,
         page=page,
         page_size=page_size,
@@ -1332,8 +1271,8 @@ async def get_request_trace(
     audit_rows = list((await session.execute(audit_stmt)).scalars().all())
     return RequestTraceResponse(
         request_id=request_id,
-        usage_logs=[_serialize_usage_log(r) for r in usage_rows],
-        audit_logs=[_serialize_audit_log(r) for r in audit_rows],
+        usage_logs=[UsageLogItemResponse.model_validate(r) for r in usage_rows],
+        audit_logs=[AuditLogItemResponse.model_validate(r) for r in audit_rows],
     )
 
 
@@ -1351,12 +1290,7 @@ async def list_audit_logs(
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 25,
 ) -> PaginatedAuditLogsResponse:
-    if start_at is not None and end_at is not None and to_utc(start_at) > to_utc(end_at):
-        raise GatewayError(
-            status_code=422,
-            code="VALIDATION_ERROR",
-            message="start_at must be less than or equal to end_at",
-        )
+    _validate_time_range(start_at, end_at)
     conditions: list[ColumnElement[bool]] = []
     if request_id and request_id.strip():
         conditions.append(AuditLog.request_id.ilike(f"%{request_id.strip()}%"))
@@ -1373,19 +1307,16 @@ async def list_audit_logs(
     if end_at is not None:
         conditions.append(AuditLog.created_at <= to_utc(end_at))
 
-    total = int(
-        (await session.execute(select(func.count(AuditLog.id)).where(*conditions))).scalar_one()
+    rows, total = await _paginate_query(
+        session,
+        AuditLog,
+        conditions,
+        order_by=(AuditLog.created_at.desc(), AuditLog.id.desc()),
+        page=page,
+        page_size=page_size,
     )
-    stmt = (
-        select(AuditLog)
-        .where(*conditions)
-        .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
-        .offset((page - 1) * page_size)
-        .limit(page_size)
-    )
-    rows = list((await session.execute(stmt)).scalars().all())
     return PaginatedAuditLogsResponse(
-        items=[_serialize_audit_log(r) for r in rows],
+        items=[AuditLogItemResponse.model_validate(r) for r in rows],
         total=total,
         page=page,
         page_size=page_size,
@@ -1406,22 +1337,7 @@ def _serialize_system_settings(
             steam_api_base_url=settings.steam_api_base_url,
             steam_web_api_key_masked=mask_secret(raw_steam_key),
             has_steam_web_api_key=bool(raw_steam_key),
-            steam_api_timeout_seconds=settings.steam_api_timeout_seconds,
-            jwt_expire_seconds=settings.jwt_expire_seconds,
-            admin_jwt_expire_seconds=settings.admin_jwt_expire_seconds,
-            rate_limit_rpm_default=settings.rate_limit_rpm_default,
-            rate_limit_tpm_default=settings.rate_limit_tpm_default,
-            cooldown_strike_threshold=settings.cooldown_strike_threshold,
-            cooldown_duration_seconds=settings.cooldown_duration_seconds,
-            audit_sample_rate=settings.audit_sample_rate,
-            max_images_per_request=settings.max_images_per_request,
-            max_image_bytes=settings.max_image_bytes,
-            max_audios_per_request=settings.max_audios_per_request,
-            max_audio_bytes=settings.max_audio_bytes,
-            admin_login_max_failures=settings.admin_login_max_failures,
-            admin_login_fail_window_seconds=settings.admin_login_fail_window_seconds,
-            admin_login_lockout_seconds=settings.admin_login_lockout_seconds,
-            auth_ip_rpm_limit=settings.auth_ip_rpm_limit,
+            **{key: getattr(settings, key) for key in _DIRECT_SETTING_KEYS},
         ),
         overridden_keys=overridden_keys,
         admin_account=AdminAccountStatus(
@@ -1464,25 +1380,7 @@ async def update_system_settings(
     ):
         updates["steam_web_api_key"] = payload.steam_web_api_key.strip()
 
-    direct_fields = (
-        "steam_api_timeout_seconds",
-        "jwt_expire_seconds",
-        "admin_jwt_expire_seconds",
-        "rate_limit_rpm_default",
-        "rate_limit_tpm_default",
-        "cooldown_strike_threshold",
-        "cooldown_duration_seconds",
-        "audit_sample_rate",
-        "max_images_per_request",
-        "max_image_bytes",
-        "max_audios_per_request",
-        "max_audio_bytes",
-        "admin_login_max_failures",
-        "admin_login_fail_window_seconds",
-        "admin_login_lockout_seconds",
-        "auth_ip_rpm_limit",
-    )
-    for key in direct_fields:
+    for key in _DIRECT_SETTING_KEYS:
         if key in fields:
             val = getattr(payload, key)
             if val is not None:
@@ -1538,14 +1436,8 @@ async def list_locked_ips(
     _admin: CurrentAdmin,
     request: Request,
 ) -> LockedIpListResponse:
-    guard = IpGuardService(request.app.state.redis_client, request.app.state.settings)
-    records = await guard.list_locked_admin_ips()
-    return LockedIpListResponse(
-        items=[
-            LockedIpItemResponse(ip=r.ip, ttl_seconds=r.ttl_seconds, reason=r.reason)
-            for r in records
-        ]
-    )
+    records = await _build_ip_guard(request).list_locked_admin_ips()
+    return LockedIpListResponse(items=[LockedIpItemResponse.model_validate(r) for r in records])
 
 
 @router.delete("/security/locked-ips", response_model=UnlockIpResponse)
@@ -1555,6 +1447,5 @@ async def unlock_locked_ip(
     ip: Annotated[str, Query(min_length=1, max_length=64)],
 ) -> UnlockIpResponse:
     cleaned_ip = ip.strip()
-    guard = IpGuardService(request.app.state.redis_client, request.app.state.settings)
-    unlocked = await guard.unlock_admin_ip(cleaned_ip)
+    unlocked = await _build_ip_guard(request).unlock_admin_ip(cleaned_ip)
     return UnlockIpResponse(ip=cleaned_ip, unlocked=unlocked)

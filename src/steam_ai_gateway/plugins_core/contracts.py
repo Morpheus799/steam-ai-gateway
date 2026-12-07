@@ -7,6 +7,7 @@ ImageMimeType = Literal["image/jpeg", "image/png", "image/webp", "image/gif"]
 ImageDetail = Literal["auto", "low", "high"]
 AudioFormat = Literal["wav", "mp3", "ogg", "flac", "m4a", "webm"]
 PluginIconMimeType = Literal["image/x-icon", "image/png"]
+ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max", "auto"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,6 +79,7 @@ class LLMResult:
     model_alias: str
     prompt_tokens: int
     completion_tokens: int
+    reasoning: str | None = None
 
 
 class LLMClientProtocol(Protocol):
@@ -87,6 +89,11 @@ class LLMClientProtocol(Protocol):
         messages: list[ChatMessage],
         *,
         player_input: str = "",
+        response_format: dict[str, Any] | None = None,
+        reasoning_effort: ReasoningEffort | None = None,
+        extra_body: dict[str, Any] | None = None,
+        extra_headers: dict[str, str] | None = None,
+        **llm_kwargs: Any,
     ) -> LLMResult: ...
 
     def stream(
@@ -95,6 +102,11 @@ class LLMClientProtocol(Protocol):
         messages: list[ChatMessage],
         *,
         player_input: str = "",
+        response_format: dict[str, Any] | None = None,
+        reasoning_effort: ReasoningEffort | None = None,
+        extra_body: dict[str, Any] | None = None,
+        extra_headers: dict[str, str] | None = None,
+        **llm_kwargs: Any,
     ) -> AsyncGenerator[str]: ...
 
 

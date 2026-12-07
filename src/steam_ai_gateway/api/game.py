@@ -8,6 +8,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ValidationError
+from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import UploadFile
 
 from steam_ai_gateway.api.deps import CurrentPlayer, DbSession
@@ -28,6 +29,19 @@ router = APIRouter(prefix="/api/game", tags=["game"])
 
 def _format_sse(event: str, data: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+def _build_gateway_service(request: Request, session: AsyncSession) -> GatewayService:
+    settings = request.app.state.settings
+    redis_client = request.app.state.redis_client
+    return GatewayService(
+        session=session,
+        redis_client=redis_client,
+        plugin_registry=request.app.state.plugin_registry,
+        llm_router=request.app.state.llm_router,
+        rate_limiter=RateLimitService(redis_client, settings),
+        settings=settings,
+    )
 
 
 async def _parse_game_request_payload(request: Request, settings: Settings) -> dict[str, Any]:
@@ -166,21 +180,7 @@ async def invoke_game_plugin(
         )
 
     request_id = str(getattr(request.state, "request_id", "unknown"))
-    plugin_registry = request.app.state.plugin_registry
-    llm_router = request.app.state.llm_router
-    rate_limiter = RateLimitService(
-        request.app.state.redis_client,
-        request.app.state.settings,
-    )
-
-    service = GatewayService(
-        session=session,
-        redis_client=request.app.state.redis_client,
-        plugin_registry=plugin_registry,
-        llm_router=llm_router,
-        rate_limiter=rate_limiter,
-        settings=request.app.state.settings,
-    )
+    service = _build_gateway_service(request, session)
 
     if not stream_flag:
         return await service.invoke(
@@ -202,14 +202,7 @@ async def invoke_game_plugin(
 
     async def event_stream() -> AsyncGenerator[str]:
         async with session_factory() as stream_session:
-            stream_service = GatewayService(
-                session=stream_session,
-                redis_client=request.app.state.redis_client,
-                plugin_registry=plugin_registry,
-                llm_router=llm_router,
-                rate_limiter=rate_limiter,
-                settings=request.app.state.settings,
-            )
+            stream_service = _build_gateway_service(request, stream_session)
             try:
                 plugin, ctx = await stream_service.prepare_stream(
                     plugin_name=plugin_name,
@@ -282,18 +275,7 @@ async def create_game_session(
     current_player: CurrentPlayer,
     session: DbSession,
 ) -> SessionCreateResponse:
-    rate_limiter = RateLimitService(
-        request.app.state.redis_client,
-        request.app.state.settings,
-    )
-    service = GatewayService(
-        session=session,
-        redis_client=request.app.state.redis_client,
-        plugin_registry=request.app.state.plugin_registry,
-        llm_router=request.app.state.llm_router,
-        rate_limiter=rate_limiter,
-        settings=request.app.state.settings,
-    )
+    service = _build_gateway_service(request, session)
     session_id, idle_ttl = await service.create_session(
         plugin_name=plugin_name,
         player_claims=current_player,
@@ -309,18 +291,7 @@ async def delete_game_session(
     current_player: CurrentPlayer,
     session: DbSession,
 ) -> SessionDeleteResponse:
-    rate_limiter = RateLimitService(
-        request.app.state.redis_client,
-        request.app.state.settings,
-    )
-    service = GatewayService(
-        session=session,
-        redis_client=request.app.state.redis_client,
-        plugin_registry=request.app.state.plugin_registry,
-        llm_router=request.app.state.llm_router,
-        rate_limiter=rate_limiter,
-        settings=request.app.state.settings,
-    )
+    service = _build_gateway_service(request, session)
     deleted = await service.delete_session(
         plugin_name=plugin_name,
         session_id=session_id,

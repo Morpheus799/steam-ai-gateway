@@ -54,24 +54,13 @@ class PluginConfigRepository:
                         description=manifest.description,
                         is_active=False,
                     )
-                    for spec in manifest.llm_slots:
-                        config.llm_bindings.append(
-                            PluginLLMBinding(
-                                slot_name=spec.slot,
-                                model_alias="",
-                                temperature=spec.default_temperature,
-                                max_tokens=spec.default_max_tokens,
-                                is_active=False,
-                            )
-                        )
                     self._session.add(config)
-                    synced += 1
-                    continue
+                else:
+                    config.display_name = manifest.display_name
+                    config.version = manifest.version
+                    config.author = manifest.author
+                    config.description = manifest.description
 
-                config.display_name = manifest.display_name
-                config.version = manifest.version
-                config.author = manifest.author
-                config.description = manifest.description
                 existing_slots = {b.slot_name for b in config.llm_bindings}
                 for spec in manifest.llm_slots:
                     if spec.slot not in existing_slots:

@@ -15,14 +15,6 @@ from steam_ai_gateway.models.system_setting import SystemSetting
 
 logger = logging.getLogger(__name__)
 
-CREDENTIAL_SETTING_KEYS: frozenset[str] = frozenset(
-    {
-        "admin_username",
-        "admin_password_hash",
-        "admin_credentials_version",
-    }
-)
-
 EDITABLE_RUNTIME_KEYS: tuple[str, ...] = (
     "steam_api_base_url",
     "steam_web_api_key",
@@ -61,17 +53,19 @@ def verify_current_admin_credentials(app: FastAPI, username: str, password: str)
     return username_ok and password_ok
 
 
+def _unwrap_setting_value(val: Any) -> Any:
+    if isinstance(val, SecretStr):
+        return val.get_secret_value()
+    if isinstance(val, list):
+        return list(val)
+    return val
+
+
 def _settings_to_raw_dict(settings: Settings) -> dict[str, Any]:
-    raw: dict[str, Any] = {}
-    for field_name in type(settings).model_fields:
-        val = getattr(settings, field_name)
-        if isinstance(val, SecretStr):
-            raw[field_name] = val.get_secret_value()
-        elif isinstance(val, list):
-            raw[field_name] = list(val)
-        else:
-            raw[field_name] = val
-    return raw
+    return {
+        field_name: _unwrap_setting_value(getattr(settings, field_name))
+        for field_name in type(settings).model_fields
+    }
 
 
 def _apply_validated_settings_in_place(target: Settings, validated: Settings) -> None:
@@ -172,15 +166,7 @@ class RuntimeSettingsService:
             msg = errors[0].get("msg", "Invalid settings") if errors else "Invalid settings"
             raise GatewayError(status_code=422, code="VALIDATION_ERROR", message=msg) from exc
 
-        to_persist: dict[str, Any] = {}
-        for key in updates:
-            val = getattr(validated, key)
-            if isinstance(val, SecretStr):
-                to_persist[key] = val.get_secret_value()
-            elif isinstance(val, list):
-                to_persist[key] = list(val)
-            else:
-                to_persist[key] = val
+        to_persist = {key: _unwrap_setting_value(getattr(validated, key)) for key in updates}
 
         await cls._upsert_keys(session, to_persist)
         _apply_validated_settings_in_place(app.state.settings, validated)
@@ -196,10 +182,7 @@ class RuntimeSettingsService:
         base_settings: Settings = getattr(app.state, "base_settings", app.state.settings)
         for key in EDITABLE_RUNTIME_KEYS:
             val = getattr(base_settings, key)
-            if isinstance(val, list):
-                setattr(app.state.settings, key, list(val))
-            else:
-                setattr(app.state.settings, key, val)
+            setattr(app.state.settings, key, list(val) if isinstance(val, list) else val)
 
         return []
 

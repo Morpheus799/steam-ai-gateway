@@ -41,7 +41,7 @@ export interface StatsOverviewResponse {
   active_players: number;
 }
 
-export interface StatsTimeBucket {
+interface StatsTimeBucket {
   bucket: string;
   total_requests: number;
   success_requests: number;
@@ -58,7 +58,7 @@ export interface StatsTimeseriesResponse {
   items: StatsTimeBucket[];
 }
 
-export interface StatsBreakdownItem {
+interface StatsBreakdownItem {
   key: string;
   total_requests: number;
   success_requests: number;
@@ -188,7 +188,7 @@ export interface PluginConfigItem {
   max_concurrent_sessions: number;
   is_active: boolean;
   loaded: boolean;
-  package_format: 'py' | 'zip' | 'manual' | null;
+  package_format: 'py' | 'zip' | null;
   source_filename: string | null;
   has_icon: boolean;
   icon_etag: string | null;
@@ -205,7 +205,7 @@ export interface PluginDeleteResponse {
   deleted_filename: string | null;
 }
 
-export interface PluginInventorySummary {
+interface PluginInventorySummary {
   total_configs: number;
   active_configs: number;
   loaded_plugins: number;
@@ -350,7 +350,7 @@ export interface RequestTraceResponse {
   audit_logs: AuditLogItem[];
 }
 
-export interface EditableSystemSettings {
+interface EditableSystemSettings {
   steam_api_base_url: string;
   steam_web_api_key_masked: string;
   has_steam_web_api_key: boolean;
@@ -372,13 +372,13 @@ export interface EditableSystemSettings {
   auth_ip_rpm_limit: number;
 }
 
-export interface AdminAccountStatus {
+interface AdminAccountStatus {
   username: string;
   has_password_override: boolean;
   credentials_version: number;
 }
 
-export interface ReadonlyRuntimeInfo {
+interface ReadonlyRuntimeInfo {
   app_name: string;
   app_env: string;
   debug: boolean;
@@ -423,7 +423,7 @@ export interface SystemSettingsUpdatePayload {
   auth_ip_rpm_limit?: number;
 }
 
-export interface LockedIpItem {
+interface LockedIpItem {
   ip: string;
   ttl_seconds: number;
   reason: string;

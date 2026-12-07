@@ -1,4 +1,3 @@
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -6,21 +5,19 @@ from fastapi import FastAPI
 from markupsafe import Markup, escape
 from sqladmin import ModelView, action, expose
 from sqladmin.forms import ModelConverter, converts
-from sqlalchemy import select
 from sqlalchemy.orm import ColumnProperty
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import RedirectResponse, Response
 from wtforms import FloatField
 
-from steam_ai_gateway.db.base import utc_now
 from steam_ai_gateway.models.player import Player
 from steam_ai_gateway.models.plugin_config import PluginConfig, PluginLLMBinding
 from steam_ai_gateway.models.provider import ProviderChannel, UsageLog
 from steam_ai_gateway.models.risk import AuditLog, PlayerBan
-from steam_ai_gateway.repositories.player import PlayerRepository
 from steam_ai_gateway.repositories.plugin import PluginConfigRepository
 from steam_ai_gateway.repositories.provider import ProviderChannelRepository
+from steam_ai_gateway.services.ban import BanService
 from steam_ai_gateway.services.rate_limit import RateLimitService
 
 
@@ -40,12 +37,6 @@ def _get_main_app(request: Request) -> FastAPI:
     return request.app.state.main_app
 
 
-def _as_utc(dt: datetime) -> datetime:
-    if dt.tzinfo is None:
-        return dt.replace(tzinfo=UTC)
-    return dt.astimezone(UTC)
-
-
 async def _reload_llm_channels(main_app: FastAPI) -> None:
     async with main_app.state.session_factory() as session:
         active_channels = await ProviderChannelRepository(session).list_active()
@@ -53,58 +44,13 @@ async def _reload_llm_channels(main_app: FastAPI) -> None:
 
 
 async def _sync_player_ban_state(main_app: FastAPI, app_id: int, steam_id: str) -> None:
-    now = utc_now()
     async with main_app.state.session_factory() as session:
-        stmt = select(PlayerBan).where(
-            PlayerBan.app_id == app_id,
-            PlayerBan.steam_id == steam_id,
-            PlayerBan.is_active.is_(True),
+        ban_service = BanService(
+            session=session,
+            redis_client=main_app.state.redis_client,
+            settings=main_app.state.settings,
         )
-        bans = list((await session.execute(stmt)).scalars().all())
-        active_permanent: PlayerBan | None = None
-        latest_temp: tuple[datetime, PlayerBan] | None = None
-
-        for ban in bans:
-            if ban.expire_at is None:
-                active_permanent = ban
-                break
-            exp_utc = _as_utc(ban.expire_at)
-            if exp_utc > now and (latest_temp is None or exp_utc > latest_temp[0]):
-                latest_temp = (exp_utc, ban)
-
-        player = await PlayerRepository(session).get_by_app_and_steam(app_id, steam_id)
-        rate_limiter = RateLimitService(main_app.state.redis_client, main_app.state.settings)
-
-        if active_permanent is not None:
-            if player is not None and player.is_active:
-                player.is_active = False
-                await session.commit()
-            await rate_limiter.add_to_blacklist(
-                app_id,
-                steam_id,
-                reason=active_permanent.reason,
-                ttl_seconds=None,
-            )
-            return
-
-        if latest_temp is not None:
-            exp_utc, temp_ban = latest_temp
-            ttl_seconds = max(1, int((exp_utc - now).total_seconds()))
-            if player is not None and not player.is_active:
-                player.is_active = True
-                await session.commit()
-            await rate_limiter.add_to_blacklist(
-                app_id,
-                steam_id,
-                reason=temp_ban.reason,
-                ttl_seconds=ttl_seconds,
-            )
-            return
-
-        if player is not None and not player.is_active:
-            player.is_active = True
-            await session.commit()
-        await rate_limiter.remove_from_blacklist(app_id, steam_id)
+        await ban_service.sync_player_ban_state(app_id=app_id, steam_id=steam_id)
 
 
 class GatewayModelConverter(ModelConverter):
