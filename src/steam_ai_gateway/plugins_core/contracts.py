@@ -1,0 +1,138 @@
+from collections.abc import AsyncGenerator, Sequence
+from dataclasses import dataclass, field
+from typing import Any, Literal, Protocol
+
+ImageMimeType = Literal["image/jpeg", "image/png", "image/webp", "image/gif"]
+ImageDetail = Literal["auto", "low", "high"]
+AudioFormat = Literal["wav", "mp3", "ogg", "flac", "m4a", "webm"]
+
+
+@dataclass(frozen=True, slots=True)
+class TextPart:
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class ImagePart:
+    mime_type: ImageMimeType
+    data_base64: str
+    detail: ImageDetail = "auto"
+
+
+@dataclass(frozen=True, slots=True)
+class AudioPart:
+    format: AudioFormat
+    data_base64: str
+
+
+ContentPart = TextPart | ImagePart | AudioPart
+MessageContent = str | Sequence[ContentPart]
+
+
+@dataclass(frozen=True, slots=True)
+class ChatMessage:
+    role: Literal["system", "user", "assistant"]
+    content: MessageContent
+
+
+@dataclass(frozen=True, slots=True)
+class LLMSlotSpec:
+    slot: str
+    description: str
+    default_temperature: float = 0.7
+    default_max_tokens: int = 512
+    supports_stream: bool = False
+    supports_image: bool = False
+    supports_audio: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class PluginManifest:
+    name: str
+    display_name: str
+    version: str
+    author: str
+    description: str
+    allowed_app_ids: tuple[int, ...]
+    llm_slots: tuple[LLMSlotSpec, ...]
+    supports_stream: bool = True
+
+    @property
+    def slot_names(self) -> frozenset[str]:
+        return frozenset(spec.slot for spec in self.llm_slots)
+
+
+@dataclass(frozen=True, slots=True)
+class LLMResult:
+    content: str
+    slot: str
+    model_alias: str
+    prompt_tokens: int
+    completion_tokens: int
+
+
+class LLMClientProtocol(Protocol):
+    async def complete(
+        self,
+        slot: str,
+        messages: list[ChatMessage],
+        *,
+        player_input: str = "",
+    ) -> LLMResult: ...
+
+    def stream(
+        self,
+        slot: str,
+        messages: list[ChatMessage],
+        *,
+        player_input: str = "",
+    ) -> AsyncGenerator[str]: ...
+
+
+class SessionStoreProtocol(Protocol):
+    async def get_history(self, session_id: str) -> list[ChatMessage]: ...
+
+    async def append_turn(self, session_id: str, user_text: str, assistant_text: str) -> None: ...
+
+    async def replace_history(self, session_id: str, messages: list[ChatMessage]) -> None: ...
+
+    async def clear(self, session_id: str) -> None: ...
+
+
+class NullSessionStore:
+    """无状态模式或未启用 Redis 会话时的空实现。"""
+
+    async def get_history(self, session_id: str) -> list[ChatMessage]:
+        return []
+
+    async def append_turn(self, session_id: str, user_text: str, assistant_text: str) -> None:
+        return None
+
+    async def replace_history(self, session_id: str, messages: list[ChatMessage]) -> None:
+        return None
+
+    async def clear(self, session_id: str) -> None:
+        return None
+
+
+@dataclass(frozen=True, slots=True)
+class PluginContext:
+    request_id: str
+    app_id: int
+    steam_id: str
+    plugin_name: str
+    max_input_chars: int
+    plugin_settings: dict[str, Any]
+    session_store: SessionStoreProtocol
+    llm: LLMClientProtocol
+    slot_configs: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+
+class GamePlugin(Protocol):
+    manifest: PluginManifest
+
+    async def handle(self, payload: dict[str, Any], ctx: PluginContext) -> dict[str, Any]: ...
+
+    def handle_stream(
+        self, payload: dict[str, Any], ctx: PluginContext
+    ) -> AsyncGenerator[dict[str, Any]]: ...

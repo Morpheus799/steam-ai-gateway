@@ -1,0 +1,47 @@
+[project]
+name = "steam-ai-gateway"
+version = "0.1.0"
+description = "Steam game AI gateway adaptor built with FastAPI"
+readme = "README.md"
+authors = [
+    { name = "e^iπ=-1", email = "92247184+Morpheus799@users.noreply.github.com" }
+]
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "aiosqlite>=0.22.1",
+    "alembic>=1.20.1",
+    "fakeredis>=2.41.0",
+    "fastapi>=0.165.1",
+    "httpx>=0.29.0",
+    "itsdangerous>=2.2.0",
+    "pydantic-settings>=2.16.4",
+    "pyjwt>=2.15.1",
+    "redis>=8.2.0",
+    "sqladmin>=0.33.0",
+    "sqlalchemy[asyncio]>=2.1.9",
+    "uvicorn[standard]>=0.55.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.10.9,<0.11.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "ruff>=0.17.6",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
