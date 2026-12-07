@@ -43,6 +43,11 @@ data/
 logs/
 *.log
 
+# Local and custom plugins (keep bundled sample_npc tracked)
+plugins/*
+!plugins/sample_npc.zip
+!plugins/_sample_npc_src/
+
 # IDE and OS files
 .vscode/
 .idea/

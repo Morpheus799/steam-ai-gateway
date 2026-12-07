@@ -227,6 +227,17 @@ export interface PluginRescanResponse {
   synced_configs: number;
 }
 
+export interface PluginUploadResponse {
+  filename: string;
+  size_bytes: number;
+  overwritten: boolean;
+  added: string[];
+  updated: string[];
+  removed: string[];
+  unchanged: string[];
+  synced_configs: number;
+}
+
 export interface PluginConfigUpdatePayload {
   is_active?: boolean;
   max_input_chars?: number;

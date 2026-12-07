@@ -1,15 +1,19 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
   CheckCircle2,
   Code2,
+  Download,
+  FileArchive,
   FolderSync,
   Loader2,
   Save,
   Search,
   Sliders,
   Trash2,
+  Upload,
+  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -31,7 +35,7 @@ import {
 import { Input, Label, NativeSelect, Textarea } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { ApiError, apiRequest, buildQueryString } from '@/lib/api';
+import { ApiError, apiDownloadFile, apiRequest, buildQueryString } from '@/lib/api';
 import { cn, parseJsonObjectField, stringifyJsonPretty } from '@/lib/utils';
 import type {
   ContextMode,
@@ -42,6 +46,7 @@ import type {
   PluginDeleteResponse,
   PluginListResponse,
   PluginRescanResponse,
+  PluginUploadResponse,
 } from '@/types/api';
 
 export function PluginsPage() {
@@ -51,6 +56,13 @@ export function PluginsPage() {
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<PluginConfigItem | null>(null);
   const [deleteDiskFile, setDeleteDiskFile] = useState(true);
+  const [uploadOpen, setUploadOpen] = useState(false);
+  const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [uploadOverwrite, setUploadOverwrite] = useState(true);
+  const [uploadDragging, setUploadDragging] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [downloadingName, setDownloadingName] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [rescanReport, setRescanReport] = useState<PluginRescanResponse | null>(null);
 
   const queryParams = useMemo(() => {
@@ -122,6 +134,73 @@ export function PluginsPage() {
     },
   });
 
+  const uploadMutation = useMutation({
+    mutationFn: ({ file, overwrite }: { file: File; overwrite: boolean }) => {
+      const form = new FormData();
+      form.append('file', file);
+      form.append('overwrite', overwrite ? 'true' : 'false');
+      return apiRequest<PluginUploadResponse>('/api/admin/plugins/upload', {
+        method: 'POST',
+        body: form,
+      });
+    },
+    onSuccess: (res) => {
+      setUploadOpen(false);
+      setUploadFile(null);
+      setUploadError(null);
+      setRescanReport({
+        added: res.added,
+        updated: res.updated,
+        removed: res.removed,
+        unchanged: res.unchanged,
+        synced_configs: res.synced_configs,
+      });
+      queryClient.invalidateQueries({ queryKey: ['plugins'] });
+      toast.success(
+        `已上传并重载 ${res.filename}（新增 ${res.added.length} / 更新 ${res.updated.length}，同步 ${res.synced_configs} 项配置）`,
+      );
+    },
+    onError: (err) => {
+      const msg = err instanceof ApiError ? err.message : '上传或重载插件失败，已回滚原状态';
+      setUploadError(msg);
+      toast.error(msg);
+    },
+  });
+
+  const handleDownloadPlugin = async (cfg: PluginConfigItem) => {
+    if (!cfg.source_filename || downloadingName === cfg.plugin_name) return;
+    setDownloadingName(cfg.plugin_name);
+    try {
+      const savedName = await apiDownloadFile(
+        `/api/admin/plugins/${encodeURIComponent(cfg.plugin_name)}/download`,
+        cfg.source_filename,
+      );
+      toast.success(`已开始下载插件文件 ${savedName}`);
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : '下载插件文件失败');
+    } finally {
+      setDownloadingName(null);
+    }
+  };
+
+  const openUploadModal = () => {
+    setUploadFile(null);
+    setUploadOverwrite(true);
+    setUploadError(null);
+    setUploadDragging(false);
+    setUploadOpen(true);
+  };
+
+  const handleDropFile = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setUploadDragging(false);
+    const dropped = e.dataTransfer.files?.[0];
+    if (dropped) {
+      setUploadFile(dropped);
+      setUploadError(null);
+    }
+  };
+
   const items = pluginsQuery.data?.items ?? [];
   const summary = pluginsQuery.data?.summary;
   const availableAliases = pluginsQuery.data?.available_model_aliases ?? [];
@@ -185,18 +264,25 @@ export function PluginsPage() {
             />
           </div>
 
-          <Button
-            size="sm"
-            onClick={() => rescanMutation.mutate()}
-            disabled={rescanMutation.isPending}
-          >
-            {rescanMutation.isPending ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <FolderSync className="h-3.5 w-3.5" />
-            )}
-            重新扫描插件目录
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" onClick={openUploadModal}>
+              <Upload className="h-3.5 w-3.5" />
+              上传插件
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => rescanMutation.mutate()}
+              disabled={rescanMutation.isPending}
+            >
+              {rescanMutation.isPending ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <FolderSync className="h-3.5 w-3.5" />
+              )}
+              重新扫描插件目录
+            </Button>
+          </div>
         </CardContent>
       </Card>
 
@@ -280,6 +366,21 @@ export function PluginsPage() {
                         <Sliders className="h-3.5 w-3.5" />
                         配置槽位
                       </Button>
+                      {cfg.source_filename ? (
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          title={`下载插件文件 (${cfg.source_filename})`}
+                          disabled={downloadingName === cfg.plugin_name}
+                          onClick={() => void handleDownloadPlugin(cfg)}
+                        >
+                          {downloadingName === cfg.plugin_name ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Download className="h-3.5 w-3.5" />
+                          )}
+                        </Button>
+                      ) : null}
                       <Button
                         size="icon"
                         variant="ghost"
@@ -305,6 +406,8 @@ export function PluginsPage() {
             <PluginDetailDrawerBody
               plugin={selectedPlugin}
               availableAliases={availableAliases}
+              downloading={downloadingName === selectedPlugin.plugin_name}
+              onDownload={() => void handleDownloadPlugin(selectedPlugin)}
               onSaved={() => queryClient.invalidateQueries({ queryKey: ['plugins'] })}
             />
           ) : null}
@@ -392,8 +495,135 @@ export function PluginsPage() {
           ) : null}
         </DialogContent>
       </Dialog>
+
+      {/* Upload Plugin Modal */}
+      <Dialog open={uploadOpen} onOpenChange={(open) => !uploadMutation.isPending && setUploadOpen(open)}>
+        <DialogContent mode="modal">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Upload className="h-4 w-4 text-primary" />
+              上传插件包或脚本
+            </DialogTitle>
+            <DialogDescription>
+              支持上传 .zip 压缩包或 .py 单文件插件（最大 20 MB），上传后自动热重载并同步配置；若校验失败将自动回滚磁盘文件。
+            </DialogDescription>
+          </DialogHeader>
+          <DialogBody className="space-y-4 text-xs">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".zip,.py"
+              className="hidden"
+              onChange={(e) => {
+                const picked = e.target.files?.[0] ?? null;
+                setUploadFile(picked);
+                setUploadError(null);
+                e.target.value = '';
+              }}
+            />
+
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setUploadDragging(true);
+              }}
+              onDragLeave={() => setUploadDragging(false)}
+              onDrop={handleDropFile}
+              onClick={() => fileInputRef.current?.click()}
+              className={cn(
+                'flex cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed px-4 py-8 text-center transition-colors',
+                uploadDragging
+                  ? 'border-primary bg-primary/5'
+                  : 'border-border hover:border-primary/50 hover:bg-muted/30',
+              )}
+            >
+              <FileArchive className="h-7 w-7 text-muted-foreground" />
+              <div className="space-y-1">
+                <p className="text-sm font-medium text-foreground">
+                  点击选择插件文件，或将 .zip / .py 文件拖拽至此
+                </p>
+                <p className="text-[11px] text-muted-foreground">
+                  文件名不能以 . 或 _ 开头；ZIP 包需在根目录包含 main.py
+                </p>
+              </div>
+            </div>
+
+            {uploadFile ? (
+              <div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-muted/30 px-3.5 py-2.5">
+                <div className="min-w-0">
+                  <p className="truncate font-medium text-foreground font-mono-num">
+                    {uploadFile.name}
+                  </p>
+                  <p className="text-[11px] text-muted-foreground font-mono-num">
+                    {formatByteSize(uploadFile.size)}
+                  </p>
+                </div>
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  title="移除已选文件"
+                  onClick={() => {
+                    setUploadFile(null);
+                    setUploadError(null);
+                  }}
+                >
+                  <X className="h-3.5 w-3.5" />
+                </Button>
+              </div>
+            ) : null}
+
+            <div className="flex items-center justify-between gap-3 rounded-lg border border-border px-3.5 py-3">
+              <div className="space-y-0.5">
+                <p className="font-medium text-foreground">覆盖同名插件文件</p>
+                <p className="text-[11px] text-muted-foreground">
+                  启用时允许覆盖 plugins/ 目录下同名文件并执行热更新；关闭时遇到重名文件返回冲突提示
+                </p>
+              </div>
+              <Switch checked={uploadOverwrite} onCheckedChange={setUploadOverwrite} />
+            </div>
+
+            {uploadError ? (
+              <div className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-destructive">
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span className="break-all">{uploadError}</span>
+              </div>
+            ) : null}
+          </DialogBody>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              disabled={uploadMutation.isPending}
+              onClick={() => setUploadOpen(false)}
+            >
+              取消
+            </Button>
+            <Button
+              disabled={!uploadFile || uploadMutation.isPending}
+              onClick={() => {
+                if (uploadFile) {
+                  setUploadError(null);
+                  uploadMutation.mutate({ file: uploadFile, overwrite: uploadOverwrite });
+                }
+              }}
+            >
+              {uploadMutation.isPending ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Upload className="h-4 w-4" />
+              )}
+              上传并热加载
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
+}
+
+function formatByteSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
 function SummaryStat({ label, value }: { label: string; value: number }) {
@@ -410,35 +640,57 @@ function SummaryStat({ label, value }: { label: string; value: number }) {
 function PluginDetailDrawerBody({
   plugin,
   availableAliases,
+  downloading,
+  onDownload,
   onSaved,
 }: {
   plugin: PluginConfigItem;
   availableAliases: string[];
+  downloading: boolean;
+  onDownload: () => void;
   onSaved: () => void;
 }) {
   return (
     <>
       <DialogHeader>
-        <div className="flex items-center gap-3">
-          <PluginIcon
-            pluginName={plugin.plugin_name}
-            hasIcon={plugin.has_icon}
-            iconEtag={plugin.icon_etag}
-            size={36}
-          />
-          <div>
-            <DialogTitle className="flex items-center gap-2">
-              <span>{plugin.display_name}</span>
-              <Badge variant="outline" className="font-mono-num">
-                AppID {plugin.app_id}
-              </Badge>
-            </DialogTitle>
-            <DialogDescription className="font-mono-num">
-              {plugin.plugin_name} · v{plugin.version}
-              {plugin.author ? ` · ${plugin.author}` : ''}
-              {plugin.file_hash ? ` · sha256:${plugin.file_hash.slice(0, 12)}` : ''}
-            </DialogDescription>
+        <div className="flex items-start justify-between gap-3 pr-8">
+          <div className="flex min-w-0 items-center gap-3">
+            <PluginIcon
+              pluginName={plugin.plugin_name}
+              hasIcon={plugin.has_icon}
+              iconEtag={plugin.icon_etag}
+              size={36}
+            />
+            <div className="min-w-0">
+              <DialogTitle className="flex items-center gap-2">
+                <span className="truncate">{plugin.display_name}</span>
+                <Badge variant="outline" className="font-mono-num">
+                  AppID {plugin.app_id}
+                </Badge>
+              </DialogTitle>
+              <DialogDescription className="font-mono-num">
+                {plugin.plugin_name} · v{plugin.version}
+                {plugin.author ? ` · ${plugin.author}` : ''}
+                {plugin.file_hash ? ` · sha256:${plugin.file_hash.slice(0, 12)}` : ''}
+              </DialogDescription>
+            </div>
           </div>
+          {plugin.source_filename ? (
+            <Button
+              size="sm"
+              variant="outline"
+              className="shrink-0"
+              disabled={downloading}
+              onClick={onDownload}
+            >
+              {downloading ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Download className="h-3.5 w-3.5" />
+              )}
+              下载 {plugin.source_filename}
+            </Button>
+          ) : null}
         </div>
       </DialogHeader>
 

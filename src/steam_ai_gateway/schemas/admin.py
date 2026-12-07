@@ -89,6 +89,17 @@ class PluginRescanResponse(BaseModel):
     synced_configs: int
 
 
+class PluginUploadResponse(BaseModel):
+    filename: str
+    size_bytes: int
+    overwritten: bool
+    added: list[str]
+    updated: list[str]
+    removed: list[str]
+    unchanged: list[str]
+    synced_configs: int
+
+
 # --- Provider Channels ---
 
 

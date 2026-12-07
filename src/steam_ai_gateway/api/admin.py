@@ -1,8 +1,9 @@
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any
+from urllib.parse import quote
 
-from fastapi import APIRouter, Query, Request, Response
+from fastapi import APIRouter, File, Form, Query, Request, Response, UploadFile
 from sqlalchemy import ColumnElement, desc, func, or_, select
 from sqlalchemy.exc import IntegrityError
 
@@ -55,6 +56,7 @@ from steam_ai_gateway.schemas.admin import (
     PluginInventorySummary,
     PluginListResponse,
     PluginRescanResponse,
+    PluginUploadResponse,
     ProviderChannelCreateRequest,
     ProviderChannelDeleteResponse,
     ProviderChannelListResponse,
@@ -79,6 +81,79 @@ from steam_ai_gateway.services.settings_store import (
 )
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
+
+MAX_PLUGIN_UPLOAD_BYTES = 20 * 1024 * 1024
+_PLUGIN_UPLOAD_CHUNK_SIZE = 65_536
+_FORBIDDEN_FILENAME_CHARS = frozenset({"/", "\\", "\x00", "\r", "\n", '"', "'", ";"})
+
+
+def _validate_plugin_upload_filename(raw_filename: str | None) -> str:
+    if not raw_filename or not raw_filename.strip():
+        raise GatewayError(
+            status_code=400,
+            code="INVALID_PLUGIN_FILENAME",
+            message="Uploaded file must have a non-empty filename",
+        )
+    filename = raw_filename.strip()
+    if any(ch in _FORBIDDEN_FILENAME_CHARS for ch in filename) or ".." in filename:
+        raise GatewayError(
+            status_code=400,
+            code="UNSAFE_PLUGIN_FILENAME",
+            message=f"Unsafe plugin filename '{filename}'",
+        )
+    if Path(filename).name != filename or filename.startswith((".", "_")):
+        raise GatewayError(
+            status_code=400,
+            code="UNSAFE_PLUGIN_FILENAME",
+            message="Plugin filename must be a single filename not starting with '.' or '_'",
+        )
+    suffix = Path(filename).suffix.lower()
+    if suffix not in (".py", ".zip"):
+        raise GatewayError(
+            status_code=400,
+            code="UNSUPPORTED_PLUGIN_FORMAT",
+            message="Only .py and .zip plugin files are supported",
+        )
+    if not Path(filename).stem:
+        raise GatewayError(
+            status_code=400,
+            code="INVALID_PLUGIN_FILENAME",
+            message="Plugin filename stem must not be empty",
+        )
+    return filename
+
+
+async def _read_plugin_upload_bytes(upload: UploadFile) -> bytes:
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await upload.read(_PLUGIN_UPLOAD_CHUNK_SIZE)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > MAX_PLUGIN_UPLOAD_BYTES:
+            raise GatewayError(
+                status_code=413,
+                code="PLUGIN_FILE_TOO_LARGE",
+                message=f"Plugin file exceeds max allowed size of {MAX_PLUGIN_UPLOAD_BYTES} bytes",
+            )
+        chunks.append(chunk)
+    raw = b"".join(chunks)
+    if not raw:
+        raise GatewayError(
+            status_code=400,
+            code="EMPTY_PLUGIN_FILE",
+            message="Uploaded plugin file must not be empty",
+        )
+    return raw
+
+
+def _build_attachment_disposition(filename: str) -> str:
+    ascii_fallback = "".join(
+        ch if 32 <= ord(ch) < 127 and ch not in ('"', "\\", ";") else "_" for ch in filename
+    )
+    encoded = quote(filename, safe="")
+    return f"attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{encoded}"
 
 
 def _build_stats_filter(
@@ -861,6 +936,120 @@ async def rescan_plugins(
         removed=list(result.removed),
         unchanged=list(result.unchanged),
         synced_configs=synced,
+    )
+
+
+@router.post("/plugins/upload", response_model=PluginUploadResponse)
+async def upload_plugin(
+    _admin: CurrentAdmin,
+    request: Request,
+    session: DbSession,
+    file: Annotated[UploadFile, File(...)],
+    overwrite: Annotated[bool, Form()] = True,
+) -> PluginUploadResponse:
+    filename = _validate_plugin_upload_filename(file.filename)
+    raw_bytes = await _read_plugin_upload_bytes(file)
+
+    plugins_dir = Path(request.app.state.settings.plugins_dir).resolve()
+    plugins_dir.mkdir(parents=True, exist_ok=True)
+    target_path = (plugins_dir / filename).resolve()
+    if target_path.parent != plugins_dir:
+        raise GatewayError(
+            status_code=400,
+            code="UNSAFE_PLUGIN_PATH",
+            message=f"Resolved plugin path escapes plugins directory for '{filename}'",
+        )
+    if target_path.is_symlink():
+        raise GatewayError(
+            status_code=400,
+            code="UNSAFE_PLUGIN_PATH",
+            message=f"Refusing to overwrite symlink plugin file '{filename}'",
+        )
+
+    existed = target_path.exists()
+    if existed and not overwrite:
+        raise GatewayError(
+            status_code=409,
+            code="PLUGIN_FILE_EXISTS",
+            message=f"Plugin file '{filename}' already exists; enable overwrite to replace it",
+        )
+    if existed and not target_path.is_file():
+        raise GatewayError(
+            status_code=400,
+            code="UNSAFE_PLUGIN_PATH",
+            message=f"Target path '{filename}' is not a regular file",
+        )
+
+    backup_bytes = target_path.read_bytes() if existed else None
+    target_path.write_bytes(raw_bytes)
+
+    try:
+        result = request.app.state.plugin_registry.reload_from_directory(plugins_dir)
+    except Exception as exc:
+        if backup_bytes is not None:
+            target_path.write_bytes(backup_bytes)
+        else:
+            target_path.unlink(missing_ok=True)
+        raise GatewayError(
+            status_code=400,
+            code="PLUGIN_RELOAD_FAILED",
+            message=f"Plugin reload failed after upload: {exc}",
+        ) from exc
+
+    synced = await PluginConfigRepository(session).sync_discovered_plugins(
+        request.app.state.plugin_registry
+    )
+    return PluginUploadResponse(
+        filename=filename,
+        size_bytes=len(raw_bytes),
+        overwritten=existed,
+        added=list(result.added),
+        updated=list(result.updated),
+        removed=list(result.removed),
+        unchanged=list(result.unchanged),
+        synced_configs=synced,
+    )
+
+
+@router.get("/plugins/{plugin_name}/download")
+async def download_plugin(
+    plugin_name: str,
+    _admin: CurrentAdmin,
+    request: Request,
+) -> Response:
+    registry: PluginRegistry = request.app.state.plugin_registry
+    plugins_dir = Path(request.app.state.settings.plugins_dir).resolve()
+    file_path = registry.get_file_path(plugin_name)
+    if file_path is None:
+        raise NotFoundError(f"Downloadable source file for plugin '{plugin_name}' not found")
+    if file_path.is_symlink():
+        raise GatewayError(
+            status_code=400,
+            code="UNSAFE_PLUGIN_PATH",
+            message=f"Refusing to read symlink plugin file '{file_path.name}'",
+        )
+    resolved_file = file_path.resolve()
+    if resolved_file.parent != plugins_dir or resolved_file.suffix.lower() not in (".py", ".zip"):
+        raise GatewayError(
+            status_code=400,
+            code="UNSAFE_PLUGIN_PATH",
+            message=f"Plugin file '{resolved_file.name}' is outside plugins directory",
+        )
+    if not resolved_file.is_file():
+        raise NotFoundError(f"Plugin file '{resolved_file.name}' does not exist on disk")
+
+    media_type = (
+        "application/zip"
+        if resolved_file.suffix.lower() == ".zip"
+        else "text/x-python; charset=utf-8"
+    )
+    return Response(
+        content=resolved_file.read_bytes(),
+        media_type=media_type,
+        headers={
+            "Content-Disposition": _build_attachment_disposition(resolved_file.name),
+            "Cache-Control": "no-store",
+        },
     )
 
 
