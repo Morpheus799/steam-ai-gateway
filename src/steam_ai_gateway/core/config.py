@@ -51,6 +51,11 @@ class Settings(BaseSettings):
     admin_session_secret: SecretStr = SecretStr(DEFAULT_DEV_ADMIN_SESSION_SECRET)
     admin_jwt_expire_seconds: int = Field(default=3600, ge=60, le=86400)
     admin_path_prefix: str = ""
+    trusted_proxy_ips: list[str] = Field(default_factory=lambda: ["127.0.0.1", "::1"])
+    admin_login_max_failures: int = Field(default=5, ge=1, le=100)
+    admin_login_fail_window_seconds: int = Field(default=300, ge=30, le=86400)
+    admin_login_lockout_seconds: int = Field(default=900, ge=30, le=86400)
+    auth_ip_rpm_limit: int = Field(default=60, ge=1, le=10000)
 
     @field_validator("outbound_proxy", mode="before")
     @classmethod

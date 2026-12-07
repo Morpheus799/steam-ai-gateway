@@ -8,6 +8,7 @@ from steam_ai_gateway.clients.steam import SteamClient
 from steam_ai_gateway.db.session import get_db_session
 from steam_ai_gateway.schemas.auth import CurrentPlayerResponse, SteamAuthRequest, SteamAuthResponse
 from steam_ai_gateway.services.auth import AuthService
+from steam_ai_gateway.services.ip_guard import IpGuardService, extract_client_ip
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -19,6 +20,12 @@ async def login_with_steam(
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> SteamAuthResponse:
     settings = request.app.state.settings
+    client_ip = extract_client_ip(request, settings)
+    await IpGuardService(
+        request.app.state.redis_client,
+        settings,
+    ).check_and_consume_steam_auth_rpm(client_ip)
+
     steam_client = SteamClient(
         http_client=request.app.state.http_client,
         settings=settings,

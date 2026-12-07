@@ -4,11 +4,12 @@ from sqladmin.authentication import AuthenticationBackend
 from starlette.requests import Request
 
 from steam_ai_gateway.core.config import Settings
+from steam_ai_gateway.services.ip_guard import IpGuardService, extract_client_ip
 from steam_ai_gateway.services.settings_store import verify_current_admin_credentials
 
 
 class AdminAuth(AuthenticationBackend):
-    """独立于玩家 JWT 体系的管理后台会话认证（支持运行时管理员凭据热更新）。"""
+    """独立于玩家 JWT 体系的管理后台会话认证（支持运行时凭据热更新与 IP 失败锁定）。"""
 
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
@@ -19,11 +20,17 @@ class AdminAuth(AuthenticationBackend):
         )
 
     async def login(self, request: Request) -> bool:
+        main_app = request.app.state.main_app
+        settings = main_app.state.settings
+        client_ip = extract_client_ip(request, settings)
+        guard = IpGuardService(main_app.state.redis_client, settings)
+        await guard.ensure_admin_login_allowed(client_ip)
+
         form = await request.form()
         username = str(form.get("username", ""))
         password = str(form.get("password", ""))
-        main_app = request.app.state.main_app
         if verify_current_admin_credentials(main_app, username, password):
+            await guard.clear_admin_login_failures(client_ip)
             cv = int(getattr(main_app.state, "admin_credentials_version", 0))
             request.session.update(
                 {
@@ -33,6 +40,8 @@ class AdminAuth(AuthenticationBackend):
                 }
             )
             return True
+
+        await guard.record_admin_login_failure(client_ip)
         return False
 
     async def logout(self, request: Request) -> bool:

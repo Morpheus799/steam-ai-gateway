@@ -406,6 +406,10 @@ class EditableSystemSettings(BaseModel):
     max_image_bytes: int
     max_audios_per_request: int
     max_audio_bytes: int
+    admin_login_max_failures: int
+    admin_login_fail_window_seconds: int
+    admin_login_lockout_seconds: int
+    auth_ip_rpm_limit: int
 
 
 class AdminAccountStatus(BaseModel):
@@ -427,6 +431,7 @@ class ReadonlyRuntimeInfo(BaseModel):
     ui_base_path: str
     sqladmin_base_path: str
     outbound_proxy_configured: bool
+    trusted_proxy_ips: list[str]
 
 
 class SystemSettingsResponse(BaseModel):
@@ -452,6 +457,25 @@ class SystemSettingsUpdateRequest(StrictRequestModel):
     max_image_bytes: int | None = Field(default=None, ge=1024, le=52428800)
     max_audios_per_request: int | None = Field(default=None, ge=1, le=8)
     max_audio_bytes: int | None = Field(default=None, ge=1024, le=52428800)
+    admin_login_max_failures: int | None = Field(default=None, ge=1, le=100)
+    admin_login_fail_window_seconds: int | None = Field(default=None, ge=30, le=86400)
+    admin_login_lockout_seconds: int | None = Field(default=None, ge=30, le=86400)
+    auth_ip_rpm_limit: int | None = Field(default=None, ge=1, le=10000)
+
+
+class LockedIpItemResponse(BaseModel):
+    ip: str
+    ttl_seconds: int
+    reason: str
+
+
+class LockedIpListResponse(BaseModel):
+    items: list[LockedIpItemResponse]
+
+
+class UnlockIpResponse(BaseModel):
+    ip: str
+    unlocked: bool
 
 
 class AdminCredentialsUpdateRequest(StrictRequestModel):

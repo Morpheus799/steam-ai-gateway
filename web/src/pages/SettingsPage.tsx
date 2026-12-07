@@ -4,10 +4,13 @@ import {
   Info,
   KeyRound,
   Loader2,
+  RefreshCw,
   RotateCcw,
   Save,
   Shield,
+  ShieldAlert,
   SlidersHorizontal,
+  Unlock,
 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -17,10 +20,12 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input, Label } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { useAuth } from '@/contexts/AuthContext';
-import { ApiError, apiRequest } from '@/lib/api';
+import { ApiError, apiRequest, buildQueryString } from '@/lib/api';
+import { cn } from '@/lib/utils';
 import type {
   AdminCredentialsUpdatePayload,
   AdminCredentialsUpdateResponse,
+  LockedIpListResponse,
   SystemSettingsResponse,
   SystemSettingsUpdatePayload,
 } from '@/types/api';
@@ -38,6 +43,11 @@ export function SettingsPage() {
   const settingsQuery = useQuery({
     queryKey: ['system-settings'],
     queryFn: () => apiRequest<SystemSettingsResponse>('/api/admin/settings'),
+  });
+
+  const lockedIpsQuery = useQuery({
+    queryKey: ['locked-ips'],
+    queryFn: () => apiRequest<LockedIpListResponse>('/api/admin/security/locked-ips'),
   });
 
   // Admin credentials form state
@@ -62,6 +72,10 @@ export function SettingsPage() {
   const [maxImageBytes, setMaxImageBytes] = useState('');
   const [maxAudios, setMaxAudios] = useState('');
   const [maxAudioBytes, setMaxAudioBytes] = useState('');
+  const [adminMaxFailures, setAdminMaxFailures] = useState('');
+  const [adminFailWindow, setAdminFailWindow] = useState('');
+  const [adminLockoutSec, setAdminLockoutSec] = useState('');
+  const [authIpRpm, setAuthIpRpm] = useState('');
 
   const data = settingsQuery.data;
   const overriddenSet = new Set(data?.overridden_keys ?? []);
@@ -84,6 +98,10 @@ export function SettingsPage() {
     setMaxImageBytes(String(data.editable.max_image_bytes));
     setMaxAudios(String(data.editable.max_audios_per_request));
     setMaxAudioBytes(String(data.editable.max_audio_bytes));
+    setAdminMaxFailures(String(data.editable.admin_login_max_failures));
+    setAdminFailWindow(String(data.editable.admin_login_fail_window_seconds));
+    setAdminLockoutSec(String(data.editable.admin_login_lockout_seconds));
+    setAuthIpRpm(String(data.editable.auth_ip_rpm_limit));
   }, [data]);
 
   const credentialsMutation = useMutation({
@@ -147,6 +165,10 @@ export function SettingsPage() {
         max_image_bytes: Number(maxImageBytes),
         max_audios_per_request: Number(maxAudios),
         max_audio_bytes: Number(maxAudioBytes),
+        admin_login_max_failures: Number(adminMaxFailures),
+        admin_login_fail_window_seconds: Number(adminFailWindow),
+        admin_login_lockout_seconds: Number(adminLockoutSec),
+        auth_ip_rpm_limit: Number(authIpRpm),
         clear_steam_web_api_key: clearSteamKey,
       };
       if (!clearSteamKey && steamWebApiKey.trim()) {
@@ -178,6 +200,20 @@ export function SettingsPage() {
     },
     onError: (err) => {
       toast.error(err instanceof ApiError ? err.message : '恢复默认配置失败');
+    },
+  });
+
+  const unlockIpMutation = useMutation({
+    mutationFn: (ip: string) =>
+      apiRequest(`/api/admin/security/locked-ips${buildQueryString({ ip })}`, {
+        method: 'DELETE',
+      }),
+    onSuccess: (_data, ip) => {
+      queryClient.invalidateQueries({ queryKey: ['locked-ips'] });
+      toast.success(`已解除 IP ${ip} 的登录锁定`);
+    },
+    onError: (err) => {
+      toast.error(err instanceof ApiError ? err.message : '解除锁定失败');
     },
   });
 
@@ -435,6 +471,65 @@ export function SettingsPage() {
           </CardContent>
         </Card>
 
+        {/* IP Brute-Force Lockout & Auth Rate Limit */}
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <ShieldAlert className="h-4 w-4 text-primary" />
+              登录防爆破与来源 IP 限流（应用层 Redis 锁定）
+            </CardTitle>
+            <CardDescription>
+              WebUI 登录与 SQLAdmin 登录共用失败计数与锁定状态；达到阈值后直接返回 HTTP 429 与 Retry-After，且对 Cloudflare 隧道与直连流量均生效
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="space-y-1.5">
+              {renderFieldLabel('管理员登录允许失败次数', 'admin_login_max_failures')}
+              <Input
+                type="number"
+                min={1}
+                max={100}
+                value={adminMaxFailures}
+                onChange={(e) => setAdminMaxFailures(e.target.value)}
+                className="font-mono-num"
+              />
+            </div>
+            <div className="space-y-1.5">
+              {renderFieldLabel('失败统计窗口 (秒)', 'admin_login_fail_window_seconds')}
+              <Input
+                type="number"
+                min={30}
+                max={86400}
+                value={adminFailWindow}
+                onChange={(e) => setAdminFailWindow(e.target.value)}
+                className="font-mono-num"
+              />
+            </div>
+            <div className="space-y-1.5">
+              {renderFieldLabel('触发锁定持续时长 (秒)', 'admin_login_lockout_seconds')}
+              <Input
+                type="number"
+                min={30}
+                max={86400}
+                value={adminLockoutSec}
+                onChange={(e) => setAdminLockoutSec(e.target.value)}
+                className="font-mono-num"
+              />
+            </div>
+            <div className="space-y-1.5">
+              {renderFieldLabel('Steam 换票单 IP RPM 上限', 'auth_ip_rpm_limit')}
+              <Input
+                type="number"
+                min={1}
+                max={10000}
+                value={authIpRpm}
+                onChange={(e) => setAuthIpRpm(e.target.value)}
+                className="font-mono-num"
+              />
+            </div>
+          </CardContent>
+        </Card>
+
         {/* Steam Auth & Multimodal Limits */}
         <Card>
           <CardHeader>
@@ -549,7 +644,75 @@ export function SettingsPage() {
         </Card>
       </form>
 
-      {/* 4. Read-only Startup Environment Info */}
+      {/* 4. Active Locked IPs */}
+      <Card>
+        <CardHeader className="flex flex-row items-center justify-between gap-2">
+          <div>
+            <CardTitle className="flex items-center gap-2">
+              <ShieldAlert className="h-4 w-4 text-destructive" />
+              当前锁定 IP 列表 ({lockedIpsQuery.data?.items.length ?? 0})
+            </CardTitle>
+            <CardDescription>
+              展示 Redis 中正处于管理员登录锁定状态的客户端 IP，可手动提前解除锁定
+            </CardDescription>
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => lockedIpsQuery.refetch()}
+            disabled={lockedIpsQuery.isFetching}
+          >
+            <RefreshCw className={cn('h-3.5 w-3.5', lockedIpsQuery.isFetching && 'animate-spin')} />
+            刷新
+          </Button>
+        </CardHeader>
+        <CardContent>
+          {(lockedIpsQuery.data?.items.length ?? 0) === 0 ? (
+            <div className="rounded-lg border border-dashed border-border py-6 text-center text-xs text-muted-foreground">
+              当前没有被锁定的来源 IP
+            </div>
+          ) : (
+            <div className="overflow-x-auto rounded-lg border border-border">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-border bg-muted/30 text-muted-foreground">
+                    <th className="px-4 py-2 font-medium">客户端 IP</th>
+                    <th className="px-3 py-2 font-medium">锁定原因</th>
+                    <th className="px-3 py-2 text-right font-medium">剩余锁定时间</th>
+                    <th className="px-4 py-2 text-right font-medium">操作</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {lockedIpsQuery.data?.items.map((item) => (
+                    <tr key={item.ip} className="hover:bg-muted/25">
+                      <td className="px-4 py-2.5 font-mono-num font-medium">{item.ip}</td>
+                      <td className="px-3 py-2.5 font-mono-num text-muted-foreground">
+                        {item.reason}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono-num">
+                        {item.ttl_seconds} 秒
+                      </td>
+                      <td className="px-4 py-2.5 text-right">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={unlockIpMutation.isPending}
+                          onClick={() => unlockIpMutation.mutate(item.ip)}
+                        >
+                          <Unlock className="h-3.5 w-3.5" />
+                          解封
+                        </Button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* 5. Read-only Startup Environment Info */}
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
@@ -582,6 +745,10 @@ export function SettingsPage() {
             <ReadonlyCell
               label="出站代理"
               value={data.readonly.outbound_proxy_configured ? '已配置' : '未配置'}
+            />
+            <ReadonlyCell
+              label="可信转发代理 IP"
+              value={data.readonly.trusted_proxy_ips.join(', ') || '(无)'}
             />
           </div>
         </CardContent>

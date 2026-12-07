@@ -11,10 +11,18 @@ logger = logging.getLogger(__name__)
 
 
 class GatewayError(Exception):
-    def __init__(self, status_code: int, code: str, message: str) -> None:
+    def __init__(
+        self,
+        status_code: int,
+        code: str,
+        message: str,
+        *,
+        headers: dict[str, str] | None = None,
+    ) -> None:
         self.status_code = status_code
         self.code = code
         self.message = message
+        self.headers = headers
         super().__init__(message)
 
 
@@ -34,8 +42,15 @@ class NotFoundError(GatewayError):
 
 
 class RateLimitError(GatewayError):
-    def __init__(self, message: str = "Rate limit exceeded") -> None:
-        super().__init__(status_code=429, code="RATE_LIMITED", message=message)
+    def __init__(
+        self,
+        message: str = "Rate limit exceeded",
+        *,
+        code: str = "RATE_LIMITED",
+        retry_after: int | None = None,
+    ) -> None:
+        headers = {"Retry-After": str(max(1, retry_after))} if retry_after is not None else None
+        super().__init__(status_code=429, code=code, message=message, headers=headers)
 
 
 class RiskBlockedError(GatewayError):
@@ -57,12 +72,16 @@ def _error_json_response(
     code: str,
     message: str,
     request_id: str,
+    extra_headers: dict[str, str] | None = None,
 ) -> JSONResponse:
     payload = ErrorResponse(error=ErrorDetail(code=code, message=message, request_id=request_id))
+    headers = {"X-Request-ID": request_id}
+    if extra_headers:
+        headers.update(extra_headers)
     return JSONResponse(
         status_code=status_code,
         content=payload.model_dump(),
-        headers={"X-Request-ID": request_id},
+        headers=headers,
     )
 
 
@@ -74,6 +93,7 @@ def register_exception_handlers(app: FastAPI) -> None:
             code=exc.code,
             message=exc.message,
             request_id=_get_request_id(request),
+            extra_headers=exc.headers,
         )
 
     @app.exception_handler(RequestValidationError)

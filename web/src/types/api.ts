@@ -355,6 +355,10 @@ export interface EditableSystemSettings {
   max_image_bytes: number;
   max_audios_per_request: number;
   max_audio_bytes: number;
+  admin_login_max_failures: number;
+  admin_login_fail_window_seconds: number;
+  admin_login_lockout_seconds: number;
+  auth_ip_rpm_limit: number;
 }
 
 export interface AdminAccountStatus {
@@ -376,6 +380,7 @@ export interface ReadonlyRuntimeInfo {
   ui_base_path: string;
   sqladmin_base_path: string;
   outbound_proxy_configured: boolean;
+  trusted_proxy_ips: string[];
 }
 
 export interface SystemSettingsResponse {
@@ -401,6 +406,20 @@ export interface SystemSettingsUpdatePayload {
   max_image_bytes?: number;
   max_audios_per_request?: number;
   max_audio_bytes?: number;
+  admin_login_max_failures?: number;
+  admin_login_fail_window_seconds?: number;
+  admin_login_lockout_seconds?: number;
+  auth_ip_rpm_limit?: number;
+}
+
+export interface LockedIpItem {
+  ip: string;
+  ttl_seconds: number;
+  reason: string;
+}
+
+export interface LockedIpListResponse {
+  items: LockedIpItem[];
 }
 
 export interface AdminCredentialsUpdatePayload {

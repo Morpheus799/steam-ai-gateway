@@ -38,6 +38,10 @@ EDITABLE_RUNTIME_KEYS: tuple[str, ...] = (
     "max_image_bytes",
     "max_audios_per_request",
     "max_audio_bytes",
+    "admin_login_max_failures",
+    "admin_login_fail_window_seconds",
+    "admin_login_lockout_seconds",
+    "auth_ip_rpm_limit",
 )
 
 EDITABLE_RUNTIME_KEY_SET: frozenset[str] = frozenset(EDITABLE_RUNTIME_KEYS)
@@ -269,4 +273,5 @@ class RuntimeSettingsService:
             "ui_base_path": settings.ui_base_path,
             "sqladmin_base_path": settings.sqladmin_base_path,
             "outbound_proxy_configured": bool(settings.outbound_proxy),
+            "trusted_proxy_ips": list(settings.trusted_proxy_ips),
         }

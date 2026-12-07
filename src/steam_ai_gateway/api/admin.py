@@ -35,6 +35,8 @@ from steam_ai_gateway.schemas.admin import (
     AuditLogItemResponse,
     CurrentAdminResponse,
     EditableSystemSettings,
+    LockedIpItemResponse,
+    LockedIpListResponse,
     PaginatedAuditLogsResponse,
     PaginatedBansResponse,
     PaginatedPlayersResponse,
@@ -66,9 +68,11 @@ from steam_ai_gateway.schemas.admin import (
     StatsTimeseriesResponse,
     SystemSettingsResponse,
     SystemSettingsUpdateRequest,
+    UnlockIpResponse,
     UsageLogItemResponse,
 )
 from steam_ai_gateway.services.ban import BanService
+from steam_ai_gateway.services.ip_guard import IpGuardService, extract_client_ip
 from steam_ai_gateway.services.settings_store import (
     RuntimeSettingsService,
     verify_current_admin_credentials,
@@ -284,9 +288,15 @@ async def admin_login(
     request: Request,
 ) -> AdminLoginResponse:
     settings = request.app.state.settings
+    client_ip = extract_client_ip(request, settings)
+    guard = IpGuardService(request.app.state.redis_client, settings)
+    await guard.ensure_admin_login_allowed(client_ip)
+
     if not verify_current_admin_credentials(request.app, payload.username, payload.password):
+        await guard.record_admin_login_failure(client_ip)
         raise AuthError("Invalid admin credentials")
 
+    await guard.clear_admin_login_failures(client_ip)
     cv = int(getattr(request.app.state, "admin_credentials_version", 0))
     access_token, expires_in = create_admin_access_token(
         username=settings.admin_username,
@@ -1219,6 +1229,10 @@ def _serialize_system_settings(
             max_image_bytes=settings.max_image_bytes,
             max_audios_per_request=settings.max_audios_per_request,
             max_audio_bytes=settings.max_audio_bytes,
+            admin_login_max_failures=settings.admin_login_max_failures,
+            admin_login_fail_window_seconds=settings.admin_login_fail_window_seconds,
+            admin_login_lockout_seconds=settings.admin_login_lockout_seconds,
+            auth_ip_rpm_limit=settings.auth_ip_rpm_limit,
         ),
         overridden_keys=overridden_keys,
         admin_account=AdminAccountStatus(
@@ -1274,6 +1288,10 @@ async def update_system_settings(
         "max_image_bytes",
         "max_audios_per_request",
         "max_audio_bytes",
+        "admin_login_max_failures",
+        "admin_login_fail_window_seconds",
+        "admin_login_lockout_seconds",
+        "auth_ip_rpm_limit",
     )
     for key in direct_fields:
         if key in fields:
@@ -1324,3 +1342,30 @@ async def update_admin_credentials(
         username=next_username,
         credentials_version=next_version,
     )
+
+
+@router.get("/security/locked-ips", response_model=LockedIpListResponse)
+async def list_locked_ips(
+    _admin: CurrentAdmin,
+    request: Request,
+) -> LockedIpListResponse:
+    guard = IpGuardService(request.app.state.redis_client, request.app.state.settings)
+    records = await guard.list_locked_admin_ips()
+    return LockedIpListResponse(
+        items=[
+            LockedIpItemResponse(ip=r.ip, ttl_seconds=r.ttl_seconds, reason=r.reason)
+            for r in records
+        ]
+    )
+
+
+@router.delete("/security/locked-ips", response_model=UnlockIpResponse)
+async def unlock_locked_ip(
+    _admin: CurrentAdmin,
+    request: Request,
+    ip: Annotated[str, Query(min_length=1, max_length=64)],
+) -> UnlockIpResponse:
+    cleaned_ip = ip.strip()
+    guard = IpGuardService(request.app.state.redis_client, request.app.state.settings)
+    unlocked = await guard.unlock_admin_ip(cleaned_ip)
+    return UnlockIpResponse(ip=cleaned_ip, unlocked=unlocked)

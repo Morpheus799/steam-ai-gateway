@@ -154,6 +154,11 @@ uv run uvicorn steam_ai_gateway.main:app --host 127.0.0.1 --port 8000 --reload
 | `ADMIN_SESSION_SECRET` | 开发占位值 | 后台会话与管理员 JWT 独立签名密钥（`prod` 必须修改且不少于 32 字节） |
 | `ADMIN_JWT_EXPIRE_SECONDS` | `3600` | 管理员 API JWT 有效期（秒，范围 `60` 至 `86400`） |
 | `ADMIN_PATH_PREFIX` | 空字符串 | WebUI 与 SQLAdmin 的可选路径前缀（例如 `portal-9x2k` 时挂载至 `/portal-9x2k/ui` 与 `/portal-9x2k/admin`，不影响 `/api/*`） |
+| `TRUSTED_PROXY_IPS` | `["127.0.0.1", "::1"]` | 可信反向代理 / 隧道 IP 列表，仅当直连对端命中该列表时采信 `CF-Connecting-IP` 与 `X-Forwarded-For` |
+| `ADMIN_LOGIN_MAX_FAILURES` | `5` | 管理员登录（WebUI 与 SQLAdmin 共用）在统计窗口内允许的最大失败次数 |
+| `ADMIN_LOGIN_FAIL_WINDOW_SECONDS` | `300` | 管理员登录失败计数的时间窗口（秒） |
+| `ADMIN_LOGIN_LOCKOUT_SECONDS` | `900` | 管理员登录触发 IP 锁定的持续时长（秒） |
+| `AUTH_IP_RPM_LIMIT` | `60` | `POST /api/auth/steam` 单来源 IP 每分钟最大请求数 |
 
 ---
 
