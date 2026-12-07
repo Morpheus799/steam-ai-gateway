@@ -40,7 +40,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         proxy=settings.outbound_proxy,
         trust_env=False,
     )
-    plugin_registry = PluginRegistry()
+    plugin_registry = PluginRegistry(runtime_dir=Path(settings.plugin_runtime_dir))
     plugin_registry.load_from_directory(Path(settings.plugins_dir))
     llm_router = LLMRouterService(settings, http_client=llm_http_client)
     redis_client = build_redis_client(settings)
@@ -56,6 +56,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     try:
         yield
     finally:
+        plugin_registry.close()
         await http_client.aclose()
         await llm_http_client.aclose()
         await engine.dispose()

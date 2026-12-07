@@ -1,10 +1,19 @@
 from collections.abc import AsyncGenerator, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Literal, Protocol
 
 ImageMimeType = Literal["image/jpeg", "image/png", "image/webp", "image/gif"]
 ImageDetail = Literal["auto", "low", "high"]
 AudioFormat = Literal["wav", "mp3", "ogg", "flac", "m4a", "webm"]
+PluginIconMimeType = Literal["image/x-icon", "image/png"]
+
+
+@dataclass(frozen=True, slots=True)
+class PluginIcon:
+    data: bytes
+    mime_type: PluginIconMimeType
+    sha256: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,6 +135,7 @@ class PluginContext:
     session_store: SessionStoreProtocol
     llm: LLMClientProtocol
     slot_configs: dict[str, dict[str, Any]] = field(default_factory=dict)
+    plugin_dir: Path | None = None
 
 
 class GamePlugin(Protocol):

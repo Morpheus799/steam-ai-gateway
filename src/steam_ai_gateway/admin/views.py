@@ -3,13 +3,14 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI
-from sqladmin import ModelView, action
+from markupsafe import Markup, escape
+from sqladmin import ModelView, action, expose
 from sqladmin.forms import ModelConverter, converts
 from sqlalchemy import select
 from sqlalchemy.orm import ColumnProperty
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
-from starlette.responses import RedirectResponse
+from starlette.responses import RedirectResponse, Response
 from wtforms import FloatField
 
 from steam_ai_gateway.db.base import utc_now
@@ -120,7 +121,20 @@ class GatewayModelConverter(ModelConverter):
         return FloatField(**kwargs)
 
 
-def create_admin_views() -> list[type[ModelView]]:
+def create_admin_views(main_app: FastAPI) -> list[type[ModelView]]:
+    def _format_plugin_name(model: Any, _attr: Any) -> Any:
+        raw_name = str(getattr(model, "plugin_name", "") or "")
+        safe_name = escape(raw_name)
+        registry = getattr(main_app.state, "plugin_registry", None)
+        if registry is not None and registry.get_icon(raw_name) is not None:
+            return Markup(
+                f'<img src="/admin/plugin-config/icon/{safe_name}" '
+                'width="20" height="20" '
+                'style="vertical-align:middle;margin-right:6px;" alt="" />'
+                f"{safe_name}"
+            )
+        return raw_name
+
     class ProviderChannelAdmin(ModelView, model=ProviderChannel):
         form_converter = GatewayModelConverter
         name = "Provider Channel"
@@ -181,6 +195,23 @@ def create_admin_views() -> list[type[ModelView]]:
             PluginConfig.is_active,
         ]
         column_searchable_list = [PluginConfig.plugin_name, PluginConfig.display_name]
+        column_formatters = {PluginConfig.plugin_name: _format_plugin_name}
+        column_formatters_detail = {PluginConfig.plugin_name: _format_plugin_name}
+
+        @expose("/icon/{plugin_name}", methods=["GET"])
+        async def plugin_icon(self, request: Request) -> Response:
+            plugin_name = str(request.path_params.get("plugin_name", ""))
+            icon = _get_main_app(request).state.plugin_registry.get_icon(plugin_name)
+            if icon is None:
+                raise HTTPException(status_code=404, detail="Plugin icon not found")
+            return Response(
+                content=icon.data,
+                media_type=icon.mime_type,
+                headers={
+                    "ETag": f'"{icon.sha256}"',
+                    "Cache-Control": "private, max-age=300",
+                },
+            )
 
         @action(
             name="rescan_plugins",

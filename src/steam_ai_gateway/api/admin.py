@@ -3,10 +3,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Query, Request, Response
 
 from steam_ai_gateway.api.deps import CurrentAdmin, DbSession
-from steam_ai_gateway.core.exceptions import AuthError, GatewayError
+from steam_ai_gateway.core.exceptions import AuthError, GatewayError, NotFoundError
 from steam_ai_gateway.core.security import create_admin_access_token
 from steam_ai_gateway.repositories.plugin import PluginConfigRepository
 from steam_ai_gateway.repositories.stats import (
@@ -201,4 +201,23 @@ async def rescan_plugins(
         removed=list(result.removed),
         unchanged=list(result.unchanged),
         synced_configs=synced,
+    )
+
+
+@router.get("/plugins/{plugin_name}/icon")
+async def get_plugin_icon(
+    plugin_name: str,
+    _admin: CurrentAdmin,
+    request: Request,
+) -> Response:
+    icon = request.app.state.plugin_registry.get_icon(plugin_name)
+    if icon is None:
+        raise NotFoundError(f"Icon for plugin '{plugin_name}' not found")
+    return Response(
+        content=icon.data,
+        media_type=icon.mime_type,
+        headers={
+            "ETag": f'"{icon.sha256}"',
+            "Cache-Control": "private, max-age=300",
+        },
     )

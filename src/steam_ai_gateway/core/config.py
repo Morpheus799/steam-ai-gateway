@@ -29,6 +29,7 @@ class Settings(BaseSettings):
     auth_mock_mode: bool = False
     outbound_proxy: str | None = None
     plugins_dir: str = "plugins"
+    plugin_runtime_dir: str = "data/.plugin_runtime"
     llm_mock_mode: bool = False
     redis_url: str = "redis://127.0.0.1:6379/0"
     redis_use_fake: bool = True

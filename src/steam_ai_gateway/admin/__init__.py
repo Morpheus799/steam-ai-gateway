@@ -22,6 +22,6 @@ def setup_admin(
         debug=settings.debug,
     )
     admin.admin.state.main_app = app
-    for view_cls in create_admin_views():
+    for view_cls in create_admin_views(app):
         admin.add_view(view_cls)
     return admin

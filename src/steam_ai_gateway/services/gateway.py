@@ -510,6 +510,7 @@ class GatewayService:
             ),
             llm=scoped_llm,
             slot_configs=slot_configs,
+            plugin_dir=self._plugin_registry.get_plugin_dir(plugin_name),
         )
         return plugin, ctx
 

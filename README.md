@@ -9,7 +9,7 @@
 ## 核心功能
 
 1. **Steam 鉴权与玩家隔离**：调用 Steam Web API (`ISteamUserAuth/AuthenticateUserTicket/v1/`) 校验客户端票据与 `AppID` 所有权，在本地 `players` 表以 `(app_id, steam_id)` 联合唯一约束幂等建档并签发短效玩家 JWT。
-2. **自描述动态插件与增量重载**：启动时扫描 `plugins/*.py` 注册实现 `GamePlugin` 协议的插件并自动同步至数据库；支持按文件 SHA-256 哈希增量重载（未变更文件复用原实例，单文件加载失败时整体回滚并保持旧注册表不变）。
+2. **自描述动态插件（`.zip` 与 `.py` 双形态）与增量重载**：启动时同时扫描 `plugins/*.zip`（包含 `main.py`、可选 `icon.ico`/`icon.png`、辅助子模块与数据文件）与 `plugins/*.py` 并自动同步至数据库；支持整文件 SHA-256 哈希增量重载、Zip Slip 与 Zip Bomb 防护、隔离包命名空间加载、图标缓存展示以及失败整体回滚。
 3. **三协议原生适配器与自研多渠道路由**：基于 `httpx.AsyncClient` 实现 OpenAI Chat Completions（默认）、Anthropic Messages 与 Google Gemini 三套原生协议适配器；`LLMRouterService` 按 `model_alias` 分组、按 `priority` 升序分层、层内按 `weight` 加权随机分发，支持 60 秒单渠道 RPM/TPM 滑窗限流、上游异常冷却与自动故障切换，并按渠道配置的每百万 Token 单价核算非流式与流式美元费用。
 4. **多模态图片与音频输入**：`POST /api/game/{plugin_name}` 同时支持 `application/json`（内联 Base64）与 `multipart/form-data`（二进制文件上传）；网关强制校验槽位模态声明（`supports_image`、`supports_audio`）、MIME 与音频格式白名单、二进制魔数头、媒体数量与字节上限，并拒绝外部 URL 防止 SSRF；会话历史与抽样审计仅保存文本与媒体摘要，不写入原始 Base64。
 5. **限流、槽位风控透传、会话托管与封禁同步**：基于 Redis 滑动窗口限制全局及按槽位 RPM/TPM 与重复输入自动冷却；通过 `plugin_llm_bindings.risk_config` 向插件透传槽位级自定义规则字典（`ctx.slot_configs`）；提供受 4 项硬上限约束的服务端 Redis 会话存储（空闲 TTL、绝对最长寿命、最大历史/累计轮数与 64 KiB 容量、单玩家并发会话数）；`BanService` 同步维护数据库封禁记录与 Redis 黑名单。
@@ -26,7 +26,10 @@ steam-ai-gateway/
 ├── docs/
 │   └── design.md                  # 系统设计文档
 ├── plugins/
-│   └── sample_npc.py              # 示例多槽位与多模态 NPC 插件
+│   ├── _sample_npc_src/           # 示例压缩包插件源码（_ 开头不直接加载）
+│   └── sample_npc.zip             # 示例多槽位、多模态与图标插件包
+├── scripts/
+│   └── pack_plugin.py             # 插件目录打包为 .zip 的工具脚本
 ├── src/steam_ai_gateway/
 │   ├── admin/                     # SQLAdmin 认证与 7 张业务表管理视图
 │   ├── api/                       # FastAPI 路由（health / auth / game / admin）
@@ -119,7 +122,8 @@ uv run uvicorn steam_ai_gateway.main:app --host 127.0.0.1 --port 8000 --reload
 | `STEAM_ALLOWED_APP_IDS` | `[480]` | 允许登录的 Steam `AppID` JSON 列表（为空时不限制） |
 | `AUTH_MOCK_MODE` | `false` | 模拟 Steam 鉴权开关（接受 `mock:<steam_id>` 票据，`prod` 禁止开启） |
 | `OUTBOUND_PROXY` | 空 | 可选出站 HTTP 代理地址（网关禁用环境变量自动代理继承） |
-| `PLUGINS_DIR` | `plugins` | 动态插件目录路径 |
+| `PLUGINS_DIR` | `plugins` | 动态插件目录路径（同时加载 `.zip` 与 `.py`） |
+| `PLUGIN_RUNTIME_DIR` | `data/.plugin_runtime` | `.zip` 插件包安全解压运行目录 |
 | `LLM_MOCK_MODE` | `false` | 模拟模型响应开关（`prod` 禁止开启） |
 | `REDIS_URL` | `redis://127.0.0.1:6379/0` | Redis 连接地址 |
 | `REDIS_USE_FAKE` | `true` | 使用内存 `fakeredis` 开关（`prod` 禁止开启） |
@@ -162,6 +166,7 @@ uv run uvicorn steam_ai_gateway.main:app --host 127.0.0.1 --port 8000 --reload
 - `GET /api/admin/stats/timeseries`：按 `granularity=hour|day` 返回时间序列聚合数据。
 - `GET /api/admin/stats/breakdown`：按 `group_by=app_id|steam_id|plugin_name|slot_name|model_alias`、`sort_by=cost|requests|tokens` 与 `limit` 返回分组排行。
 - `POST /api/admin/plugins/rescan`：触发插件目录 SHA-256 增量重载并同步数据库，返回 `added`、`updated`、`removed`、`unchanged` 与 `synced_configs`。
+- `GET /api/admin/plugins/{plugin_name}/icon`：携带管理员 JWT 获取插件包内的 `icon.ico` 或 `icon.png` 图标字节与 `ETag`（管理后台 `/admin/plugin-config/list` 亦自动展示图标缩略图）。
 
 ---
 
@@ -183,12 +188,18 @@ $$\text{cost\_usd} = \frac{\text{prompt\_tokens} \times p_{\text{in}} + \text{co
 
 ## 动态插件开发约定
 
-在 `plugins/` 目录下新增 `.py` 模块（不以 `_` 开头），导出工厂函数 `create_plugin()` 并返回满足 `GamePlugin` 协议的实例（完整示例见 [plugins/sample_npc.py](plugins/sample_npc.py)）：
+`plugins/` 目录同时支持两种插件形态（均忽略文件名以 `_` 开头的条目，重名 `manifest.name` 会拒绝加载）：
+
+1. **压缩包插件（`.zip`，推荐）**：根目录包含必需的 `main.py`、可选的 `icon.ico` 或 `icon.png`（上限 256 KiB）以及任意辅助模块与数据文件（如 `helpers/`、`data/`）。可用 `uv run python scripts/pack_plugin.py <source_dir> plugins/<name>.zip` 打包（完整源码示例见 [plugins/_sample_npc_src/](plugins/_sample_npc_src/main.py)）。
+2. **单文件插件（`.py`）**：直接放置单个 `.py` 模块便于本地调试。
+
+插件入口（`main.py` 或单文件 `.py`）需导出工厂函数 `create_plugin()` 并返回满足 `GamePlugin` 协议的实例：
 
 1. 声明不可变属性 `manifest: PluginManifest`，明确 `name`、`allowed_app_ids` 与 1 个或多个 `LLMSlotSpec`（含 `supports_stream`、`supports_image`、`supports_audio`）。
 2. 实现 `async def handle(self, payload, ctx)` 与 `async def handle_stream(self, payload, ctx)`。
-3. 仅通过 `ctx.llm.complete(slot=..., messages=..., player_input=...)`、`ctx.llm.stream(...)`、`ctx.session_store` 与 `ctx.slot_configs` 与网关交互，不直接持有上游 API Key 或访问底层数据库连接。
-4. 网关启动或触发重扫后，新发现的插件与槽位会自动同步到 `plugin_configs` 与 `plugin_llm_bindings`（默认 `is_active=False`），由管理员在 `/admin` 完成 `model_alias` 绑定、槽位限额与 `risk_config` 配置后启用。
+3. 可通过 `Path(__file__).parent` 或 `ctx.plugin_dir` 读取包内只读数据文件，通过包内相对导入（例如 `from .helpers.parser import parse_json_reply`）复用辅助模块。
+4. 仅通过 `ctx.llm.complete(slot=..., messages=..., player_input=...)`、`ctx.llm.stream(...)`、`ctx.session_store` 与 `ctx.slot_configs` 与网关交互，不直接持有上游 API Key 或访问底层数据库连接。
+5. 网关启动或触发重扫后，新发现的插件与槽位会自动同步到 `plugin_configs` 与 `plugin_llm_bindings`（默认 `is_active=False`），由管理员在 `/admin` 完成 `model_alias` 绑定、槽位限额与 `risk_config` 配置后启用。
 
 ---
 
