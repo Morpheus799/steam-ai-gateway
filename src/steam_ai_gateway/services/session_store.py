@@ -4,11 +4,13 @@ from typing import Any
 from uuid import uuid4
 
 from redis.asyncio import Redis
+from redis.exceptions import WatchError
 
-from steam_ai_gateway.core.exceptions import GatewayError
+from steam_ai_gateway.core.exceptions import GatewayError, NotFoundError
 from steam_ai_gateway.plugins_core.contracts import ChatMessage
 
 MAX_SESSION_BYTES = 65_536
+MAX_OPTIMISTIC_RETRIES = 16
 
 
 class RedisSessionStore:
@@ -52,6 +54,54 @@ class RedisSessionStore:
             return 0
         return min(self._idle_ttl_seconds, remaining_lifetime)
 
+    def _parse_existing_data(self, raw: str | bytes, session_id: str) -> dict[str, Any]:
+        try:
+            data = json.loads(raw)
+        except ValueError as exc:
+            raise NotFoundError(f"Session '{session_id}' data is corrupted") from exc
+        if not isinstance(data, dict):
+            raise NotFoundError(f"Session '{session_id}' data is invalid")
+        now = int(time.time())
+        created_at = int(data.get("created_at", now))
+        if self._compute_ttl(created_at, now) <= 0:
+            raise GatewayError(
+                status_code=410,
+                code="SESSION_EXPIRED",
+                message="Session has reached max lifetime",
+            )
+        return data
+
+    def _prepare_encoded_payload(self, data: dict[str, Any]) -> tuple[str, int]:
+        now = int(time.time())
+        created_at = int(data.get("created_at", now))
+        ttl = self._compute_ttl(created_at, now)
+        if ttl <= 0:
+            raise GatewayError(
+                status_code=410,
+                code="SESSION_EXPIRED",
+                message="Session has reached max lifetime",
+            )
+
+        messages: list[dict[str, str]] = list(data.get("messages", []))
+        max_msgs = self._max_history_turns * 2
+        if len(messages) > max_msgs:
+            messages = messages[-max_msgs:]
+            data["messages"] = messages
+
+        encoded = json.dumps(data, ensure_ascii=False)
+        while len(encoded.encode("utf-8")) > MAX_SESSION_BYTES and len(messages) > 1:
+            messages = messages[1:]
+            data["messages"] = messages
+            encoded = json.dumps(data, ensure_ascii=False)
+
+        if len(encoded.encode("utf-8")) > MAX_SESSION_BYTES:
+            raise GatewayError(
+                status_code=422,
+                code="SESSION_TOO_LARGE",
+                message="Session payload exceeds size limit",
+            )
+        return encoded, ttl
+
     async def _prune_and_enforce_concurrency(self, incoming_session_id: str) -> None:
         active_key = self._active_set_key()
         incoming_member = self._member_name(incoming_session_id)
@@ -85,75 +135,17 @@ class RedisSessionStore:
                 await self._redis.delete(evict_key)
             await self._redis.zrem(active_key, *evict_targets)
 
-    async def _load_raw(self, session_id: str) -> dict[str, Any] | None:
-        raw = await self._redis.get(self._session_key(session_id))
-        if not raw:
-            return None
-        try:
-            data = json.loads(raw)
-        except ValueError:
-            await self.clear(session_id)
-            return None
-        if not isinstance(data, dict):
-            await self.clear(session_id)
-            return None
-
+    async def create_session(self) -> str:
+        session_id = uuid4().hex
         now = int(time.time())
-        created_at = int(data.get("created_at", now))
-        if self._compute_ttl(created_at, now) <= 0:
-            await self.clear(session_id)
-            raise GatewayError(
-                status_code=410,
-                code="SESSION_EXPIRED",
-                message="Session has reached max lifetime",
-            )
-        return data
-
-    async def _save_raw(self, session_id: str, data: dict[str, Any]) -> None:
-        now = int(time.time())
-        created_at = int(data.get("created_at", now))
-        ttl = self._compute_ttl(created_at, now)
-        if ttl <= 0:
-            await self.clear(session_id)
-            raise GatewayError(
-                status_code=410,
-                code="SESSION_EXPIRED",
-                message="Session has reached max lifetime",
-            )
-
-        messages: list[dict[str, str]] = data.get("messages", [])
-        max_msgs = self._max_history_turns * 2
-        if len(messages) > max_msgs:
-            messages = messages[-max_msgs:]
-            data["messages"] = messages
-
-        encoded = json.dumps(data, ensure_ascii=False)
-        while len(encoded.encode("utf-8")) > MAX_SESSION_BYTES and len(messages) > 1:
-            messages = messages[1:]
-            data["messages"] = messages
-            encoded = json.dumps(data, ensure_ascii=False)
-
-        if len(encoded.encode("utf-8")) > MAX_SESSION_BYTES:
-            raise GatewayError(
-                status_code=422,
-                code="SESSION_TOO_LARGE",
-                message="Session payload exceeds size limit",
-            )
-
+        data: dict[str, Any] = {"created_at": now, "total_turns": 0, "messages": []}
+        encoded, ttl = self._prepare_encoded_payload(data)
         await self._prune_and_enforce_concurrency(session_id)
         async with self._redis.pipeline(transaction=True) as pipe:
             pipe.set(self._session_key(session_id), encoded, ex=ttl)
             pipe.zadd(self._active_set_key(), {self._member_name(session_id): float(now)})
             pipe.expire(self._active_set_key(), self._max_lifetime_seconds)
             await pipe.execute()
-
-    async def create_session(self) -> str:
-        session_id = uuid4().hex
-        now = int(time.time())
-        await self._save_raw(
-            session_id,
-            {"created_at": now, "total_turns": 0, "messages": []},
-        )
         return session_id
 
     async def delete_session(self, session_id: str) -> bool:
@@ -162,9 +154,15 @@ class RedisSessionStore:
         return bool(deleted)
 
     async def get_history(self, session_id: str) -> list[ChatMessage]:
-        data = await self._load_raw(session_id)
-        if data is None:
-            return []
+        raw = await self._redis.get(self._session_key(session_id))
+        if not raw:
+            raise NotFoundError(f"Session '{session_id}' not found or has been deleted")
+        try:
+            data = self._parse_existing_data(raw, session_id)
+        except GatewayError:
+            await self.delete_session(session_id)
+            raise
+
         result: list[ChatMessage] = []
         for item in data.get("messages", []):
             if not isinstance(item, dict):
@@ -176,32 +174,62 @@ class RedisSessionStore:
         return result
 
     async def append_turn(self, session_id: str, user_text: str, assistant_text: str) -> None:
-        now = int(time.time())
-        data = await self._load_raw(session_id)
-        if data is None:
-            data = {"created_at": now, "total_turns": 0, "messages": []}
+        key = self._session_key(session_id)
+        active_key = self._active_set_key()
+        member = self._member_name(session_id)
 
-        total_turns = int(data.get("total_turns", 0))
-        if total_turns >= self._max_total_turns:
-            raise GatewayError(
-                status_code=409,
-                code="SESSION_TURN_LIMIT",
-                message="Session has reached max total turns",
-            )
+        for _ in range(MAX_OPTIMISTIC_RETRIES):
+            async with self._redis.pipeline(transaction=True) as pipe:
+                try:
+                    await pipe.watch(key)
+                    raw = await pipe.get(key)
+                    if not raw:
+                        await pipe.unwatch()
+                        raise NotFoundError(f"Session '{session_id}' not found or has been deleted")
+                    try:
+                        data = self._parse_existing_data(raw, session_id)
+                    except GatewayError:
+                        await pipe.unwatch()
+                        await self.delete_session(session_id)
+                        raise
 
-        messages: list[dict[str, str]] = list(data.get("messages", []))
-        messages.append({"role": "user", "content": user_text})
-        messages.append({"role": "assistant", "content": assistant_text})
-        data["messages"] = messages
-        data["total_turns"] = total_turns + 1
-        await self._save_raw(session_id, data)
+                    total_turns = int(data.get("total_turns", 0))
+                    if total_turns >= self._max_total_turns:
+                        await pipe.unwatch()
+                        raise GatewayError(
+                            status_code=409,
+                            code="SESSION_TURN_LIMIT",
+                            message="Session has reached max total turns",
+                        )
+
+                    messages: list[dict[str, str]] = list(data.get("messages", []))
+                    messages.append({"role": "user", "content": user_text})
+                    messages.append({"role": "assistant", "content": assistant_text})
+                    data["messages"] = messages
+                    data["total_turns"] = total_turns + 1
+                    try:
+                        encoded, ttl = self._prepare_encoded_payload(data)
+                    except GatewayError:
+                        await pipe.unwatch()
+                        raise
+
+                    now = int(time.time())
+                    pipe.multi()
+                    pipe.set(key, encoded, ex=ttl)
+                    pipe.zadd(active_key, {member: float(now)})
+                    pipe.expire(active_key, self._max_lifetime_seconds)
+                    await pipe.execute()
+                    return
+                except WatchError:
+                    continue
+
+        raise GatewayError(
+            status_code=409,
+            code="SESSION_CONFLICT",
+            message="Concurrent session modification conflict; please retry",
+        )
 
     async def replace_history(self, session_id: str, messages: list[ChatMessage]) -> None:
-        now = int(time.time())
-        data = await self._load_raw(session_id)
-        if data is None:
-            data = {"created_at": now, "total_turns": 0, "messages": []}
-
         sanitized: list[dict[str, str]] = []
         for msg in messages:
             if msg.role not in ("user", "assistant"):
@@ -220,8 +248,47 @@ class RedisSessionStore:
                 )
             sanitized.append({"role": msg.role, "content": msg.content})
 
-        data["messages"] = sanitized
-        await self._save_raw(session_id, data)
+        key = self._session_key(session_id)
+        active_key = self._active_set_key()
+        member = self._member_name(session_id)
+
+        for _ in range(MAX_OPTIMISTIC_RETRIES):
+            async with self._redis.pipeline(transaction=True) as pipe:
+                try:
+                    await pipe.watch(key)
+                    raw = await pipe.get(key)
+                    if not raw:
+                        await pipe.unwatch()
+                        raise NotFoundError(f"Session '{session_id}' not found or has been deleted")
+                    try:
+                        data = self._parse_existing_data(raw, session_id)
+                    except GatewayError:
+                        await pipe.unwatch()
+                        await self.delete_session(session_id)
+                        raise
+
+                    data["messages"] = list(sanitized)
+                    try:
+                        encoded, ttl = self._prepare_encoded_payload(data)
+                    except GatewayError:
+                        await pipe.unwatch()
+                        raise
+
+                    now = int(time.time())
+                    pipe.multi()
+                    pipe.set(key, encoded, ex=ttl)
+                    pipe.zadd(active_key, {member: float(now)})
+                    pipe.expire(active_key, self._max_lifetime_seconds)
+                    await pipe.execute()
+                    return
+                except WatchError:
+                    continue
+
+        raise GatewayError(
+            status_code=409,
+            code="SESSION_CONFLICT",
+            message="Concurrent session modification conflict; please retry",
+        )
 
     async def clear(self, session_id: str) -> None:
         await self.delete_session(session_id)

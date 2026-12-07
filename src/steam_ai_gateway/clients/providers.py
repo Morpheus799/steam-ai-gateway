@@ -317,6 +317,7 @@ class OpenAIAdapter:
         )
         prompt_tokens = 0
         completion_tokens = 0
+        completed = False
         try:
             async with client.stream(
                 "POST",
@@ -332,14 +333,27 @@ class OpenAIAdapter:
                         continue
                     data_str = stripped[5:].strip()
                     if data_str == "[DONE]":
+                        completed = True
                         break
                     try:
                         event = json.loads(data_str)
                     except ValueError:
                         continue
+                    if event.get("error"):
+                        err = event["error"]
+                        err_msg = (
+                            err.get("message", str(err)) if isinstance(err, dict) else str(err)
+                        )
+                        raise ChannelRequestError(
+                            f"OpenAI stream error: {err_msg}",
+                            retryable=True,
+                        )
                     choices = event.get("choices") or []
                     if choices:
-                        delta_text = (choices[0].get("delta") or {}).get("content")
+                        first_choice = choices[0]
+                        if first_choice.get("finish_reason"):
+                            completed = True
+                        delta_text = (first_choice.get("delta") or {}).get("content")
                         if isinstance(delta_text, str) and delta_text:
                             yield AdapterStreamChunk(delta=delta_text)
                     usage = event.get("usage")
@@ -353,6 +367,12 @@ class OpenAIAdapter:
                 f"Channel '{channel.name}' stream network error: {exc}",
                 retryable=True,
             ) from exc
+
+        if not completed:
+            raise ChannelRequestError(
+                f"Channel '{channel.name}' OpenAI stream ended prematurely",
+                retryable=True,
+            )
 
         yield AdapterStreamChunk(
             prompt_tokens=prompt_tokens,
@@ -505,6 +525,7 @@ class AnthropicAdapter:
         )
         prompt_tokens = 0
         completion_tokens = 0
+        completed = False
         try:
             async with client.stream(
                 "POST",
@@ -537,6 +558,7 @@ class AnthropicAdapter:
                         usage = event.get("usage") or {}
                         completion_tokens = int(usage.get("output_tokens") or completion_tokens)
                     elif event_type == "message_stop":
+                        completed = True
                         break
                     elif event_type == "error":
                         err = event.get("error") or {}
@@ -551,6 +573,12 @@ class AnthropicAdapter:
                 f"Channel '{channel.name}' stream network error: {exc}",
                 retryable=True,
             ) from exc
+
+        if not completed:
+            raise ChannelRequestError(
+                f"Channel '{channel.name}' Anthropic stream ended prematurely",
+                retryable=True,
+            )
 
         yield AdapterStreamChunk(
             prompt_tokens=prompt_tokens,
@@ -710,6 +738,7 @@ class GeminiAdapter:
         )
         prompt_tokens = 0
         completion_tokens = 0
+        completed = False
         try:
             async with client.stream(
                 "POST",
@@ -728,6 +757,18 @@ class GeminiAdapter:
                         event = json.loads(data_str)
                     except ValueError:
                         continue
+                    if event.get("error"):
+                        err = event["error"]
+                        err_msg = (
+                            err.get("message", str(err)) if isinstance(err, dict) else str(err)
+                        )
+                        raise ChannelRequestError(
+                            f"Gemini stream error: {err_msg}",
+                            retryable=True,
+                        )
+                    candidates = event.get("candidates") or []
+                    if candidates and candidates[0].get("finishReason"):
+                        completed = True
                     delta_text = self._extract_text_from_candidates(event)
                     if delta_text:
                         yield AdapterStreamChunk(delta=delta_text)
@@ -744,6 +785,12 @@ class GeminiAdapter:
                 f"Channel '{channel.name}' stream network error: {exc}",
                 retryable=True,
             ) from exc
+
+        if not completed:
+            raise ChannelRequestError(
+                f"Channel '{channel.name}' Gemini stream ended prematurely",
+                retryable=True,
+            )
 
         yield AdapterStreamChunk(
             prompt_tokens=prompt_tokens,

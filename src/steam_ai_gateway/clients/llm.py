@@ -225,6 +225,74 @@ class LLMRouterService:
         cooling.sort(key=lambda item: item[0])
         return [*healthy, *(ch for _, ch in cooling)]
 
+    @staticmethod
+    def _estimate_input_tokens(messages: list[ChatMessage]) -> int:
+        total = 0
+        for msg in messages:
+            if isinstance(msg.content, str):
+                total += max(1, len(msg.content))
+                continue
+            for part in msg.content:
+                if isinstance(part, TextPart):
+                    total += max(1, len(part.text))
+                elif isinstance(part, (ImagePart, AudioPart)):
+                    total += 512
+        return max(1, total)
+
+    def estimate_max_call_cost_usd(
+        self,
+        *,
+        model_alias: str,
+        messages: list[ChatMessage],
+        max_tokens: int,
+    ) -> Decimal:
+        """按最坏单价估算单次调用的最大美元预占额，防止并发请求突破玩家费用上限。"""
+        if self._settings.llm_mock_mode:
+            return Decimal("0.000010")
+        channels = self._channels_by_alias.get(model_alias) or []
+        if not channels:
+            return Decimal("0")
+        max_in_price = max(ch.input_price_per_1m_usd for ch in channels)
+        max_out_price = max(ch.output_price_per_1m_usd for ch in channels)
+        est_input = self._estimate_input_tokens(messages)
+        return calculate_cost_usd(
+            prompt_tokens=est_input,
+            completion_tokens=max(0, max_tokens),
+            input_price_per_1m_usd=max_in_price,
+            output_price_per_1m_usd=max_out_price,
+        )
+
+    def estimate_partial_cost_usd(
+        self,
+        *,
+        model_alias: str,
+        channel_name: str | None,
+        messages: list[ChatMessage],
+        output_text: str,
+    ) -> tuple[int, int, Decimal]:
+        """当流式调用在客户端中途取消时，按已产出内容估算消耗 Token 与美元费用。"""
+        est_prompt = self._estimate_input_tokens(messages)
+        est_completion = len(output_text) if output_text else 0
+        if self._settings.llm_mock_mode:
+            return est_prompt, est_completion, Decimal("0.000010")
+        channels = self._channels_by_alias.get(model_alias) or []
+        matched = next((ch for ch in channels if ch.name == channel_name), None)
+        if matched is not None:
+            in_price = matched.input_price_per_1m_usd
+            out_price = matched.output_price_per_1m_usd
+        elif channels:
+            in_price = max(ch.input_price_per_1m_usd for ch in channels)
+            out_price = max(ch.output_price_per_1m_usd for ch in channels)
+        else:
+            return est_prompt, est_completion, Decimal("0")
+        cost = calculate_cost_usd(
+            prompt_tokens=est_prompt,
+            completion_tokens=est_completion,
+            input_price_per_1m_usd=in_price,
+            output_price_per_1m_usd=out_price,
+        )
+        return est_prompt, est_completion, cost
+
     async def complete(
         self,
         *,

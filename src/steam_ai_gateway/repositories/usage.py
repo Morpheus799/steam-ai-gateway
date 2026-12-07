@@ -46,7 +46,10 @@ class UsageRepository:
         )
         self._session.add(log)
 
-        if status == "success":
+        if status == "success" or (
+            status == "client_cancelled"
+            and (cost_usd > 0 or prompt_tokens > 0 or completion_tokens > 0)
+        ):
             stmt = (
                 update(Player)
                 .where(Player.id == player_id)

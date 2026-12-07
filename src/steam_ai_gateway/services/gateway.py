@@ -1,3 +1,4 @@
+import asyncio
 import random
 import time
 from collections.abc import AsyncGenerator
@@ -34,6 +35,7 @@ from steam_ai_gateway.repositories.player import PlayerRepository
 from steam_ai_gateway.repositories.plugin import PluginConfigRepository
 from steam_ai_gateway.repositories.risk import AuditLogRepository
 from steam_ai_gateway.repositories.usage import UsageRepository
+from steam_ai_gateway.services.quota import QuotaReservationService, usd_to_micro
 from steam_ai_gateway.services.rate_limit import RateLimitService
 from steam_ai_gateway.services.session_store import RedisSessionStore
 
@@ -59,9 +61,11 @@ class ScopedLLMClient:
         plugin_config: PluginConfig,
         bindings_by_slot: dict[str, PluginLLMBinding],
         llm_router: LLMRouterService,
+        player_repo: PlayerRepository,
         usage_repo: UsageRepository,
         audit_repo: AuditLogRepository,
         rate_limiter: RateLimitService,
+        quota_service: QuotaReservationService,
         settings: Settings,
     ) -> None:
         self._request_id = request_id
@@ -70,9 +74,11 @@ class ScopedLLMClient:
         self._config = plugin_config
         self._bindings = bindings_by_slot
         self._llm_router = llm_router
+        self._player_repo = player_repo
         self._usage_repo = usage_repo
         self._audit_repo = audit_repo
         self._rate_limiter = rate_limiter
+        self._quota_service = quota_service
         self._settings = settings
         self._call_count = 0
         self._accumulated_cost = Decimal(str(player.total_cost_usd))
@@ -97,7 +103,7 @@ class ScopedLLMClient:
         messages: list[ChatMessage],
         player_input: str,
         stream: bool,
-    ) -> tuple[PluginLLMBinding, int, int]:
+    ) -> tuple[PluginLLMBinding, int, int, int]:
         if slot not in self._manifest.slot_names:
             raise ForbiddenError(f"LLM slot '{slot}' is not declared by plugin")
 
@@ -115,12 +121,6 @@ class ScopedLLMClient:
 
         if self._call_count >= self._config.max_llm_calls_per_request:
             raise RateLimitError("Exceeded max LLM calls allowed per request")
-
-        if (
-            self._player.quota_limit_usd is not None
-            and self._accumulated_cost >= self._player.quota_limit_usd
-        ):
-            raise ForbiddenError("Player quota limit exceeded")
 
         effective_max_chars = (
             binding.max_input_chars
@@ -177,8 +177,31 @@ class ScopedLLMClient:
                 player_input,
             )
 
+        reserved_micro = 0
+        if self._player.quota_limit_usd is not None:
+            latest_player = await self._player_repo.get_by_app_and_steam(
+                self._player.app_id,
+                self._player.steam_id,
+            )
+            current_spent = self._accumulated_cost
+            if latest_player is not None:
+                current_spent = max(current_spent, Decimal(str(latest_player.total_cost_usd)))
+                self._accumulated_cost = current_spent
+            est_cost = self._llm_router.estimate_max_call_cost_usd(
+                model_alias=binding.model_alias,
+                messages=messages,
+                max_tokens=binding.max_tokens,
+            )
+            reserved_micro = await self._quota_service.reserve(
+                app_id=self._player.app_id,
+                steam_id=self._player.steam_id,
+                current_spent_usd=current_spent,
+                quota_limit_usd=self._player.quota_limit_usd,
+                reserve_usd=est_cost,
+            )
+
         self._call_count += 1
-        return binding, image_count, audio_count
+        return binding, image_count, audio_count, reserved_micro
 
     async def _maybe_audit_sample(
         self,
@@ -219,7 +242,7 @@ class ScopedLLMClient:
         *,
         player_input: str = "",
     ) -> LLMResult:
-        binding, image_count, audio_count = await self._prepare_call(
+        binding, image_count, audio_count, reserved_micro = await self._prepare_call(
             slot=slot,
             messages=messages,
             player_input=player_input,
@@ -227,14 +250,33 @@ class ScopedLLMClient:
         )
         t0 = time.perf_counter()
         try:
-            output = await self._llm_router.complete(
-                model_alias=binding.model_alias,
-                messages=messages,
-                temperature=binding.temperature,
-                max_tokens=binding.max_tokens,
-                response_schema=binding.response_schema,
-            )
-        except UpstreamError:
+            try:
+                output = await self._llm_router.complete(
+                    model_alias=binding.model_alias,
+                    messages=messages,
+                    temperature=binding.temperature,
+                    max_tokens=binding.max_tokens,
+                    response_schema=binding.response_schema,
+                )
+            except UpstreamError:
+                latency_ms = int((time.perf_counter() - t0) * 1000)
+                await self._usage_repo.record_usage(
+                    request_id=self._request_id,
+                    player_id=self._player.id,
+                    app_id=self._player.app_id,
+                    steam_id=self._player.steam_id,
+                    plugin_name=self._config.plugin_name,
+                    slot_name=slot,
+                    model_alias=binding.model_alias,
+                    channel_name=None,
+                    status="upstream_error",
+                    prompt_tokens=0,
+                    completion_tokens=0,
+                    cost_usd=Decimal("0"),
+                    latency_ms=latency_ms,
+                )
+                raise
+
             latency_ms = int((time.perf_counter() - t0) * 1000)
             await self._usage_repo.record_usage(
                 request_id=self._request_id,
@@ -243,33 +285,25 @@ class ScopedLLMClient:
                 steam_id=self._player.steam_id,
                 plugin_name=self._config.plugin_name,
                 slot_name=slot,
-                model_alias=binding.model_alias,
-                channel_name=None,
-                status="upstream_error",
-                prompt_tokens=0,
-                completion_tokens=0,
-                cost_usd=Decimal("0"),
+                model_alias=output.model_alias,
+                channel_name=output.channel_name,
+                status="success",
+                prompt_tokens=output.prompt_tokens,
+                completion_tokens=output.completion_tokens,
+                cost_usd=output.cost_usd,
                 latency_ms=latency_ms,
             )
-            raise
+            self._accumulated_cost += output.cost_usd
+        finally:
+            if reserved_micro > 0:
+                await asyncio.shield(
+                    self._quota_service.release(
+                        app_id=self._player.app_id,
+                        steam_id=self._player.steam_id,
+                        reserved_micro=reserved_micro,
+                    )
+                )
 
-        latency_ms = int((time.perf_counter() - t0) * 1000)
-        await self._usage_repo.record_usage(
-            request_id=self._request_id,
-            player_id=self._player.id,
-            app_id=self._player.app_id,
-            steam_id=self._player.steam_id,
-            plugin_name=self._config.plugin_name,
-            slot_name=slot,
-            model_alias=output.model_alias,
-            channel_name=output.channel_name,
-            status="success",
-            prompt_tokens=output.prompt_tokens,
-            completion_tokens=output.completion_tokens,
-            cost_usd=output.cost_usd,
-            latency_ms=latency_ms,
-        )
-        self._accumulated_cost += output.cost_usd
         total_tokens = output.prompt_tokens + output.completion_tokens
         await self._rate_limiter.record_tpm(
             self._player.app_id,
@@ -307,7 +341,7 @@ class ScopedLLMClient:
         *,
         player_input: str = "",
     ) -> AsyncGenerator[str]:
-        binding, image_count, audio_count = await self._prepare_call(
+        binding, image_count, audio_count, reserved_micro = await self._prepare_call(
             slot=slot,
             messages=messages,
             player_input=player_input,
@@ -322,25 +356,73 @@ class ScopedLLMClient:
         chunks: list[str] = []
 
         try:
-            async for event in self._llm_router.stream(
-                model_alias=binding.model_alias,
-                messages=messages,
-                temperature=binding.temperature,
-                max_tokens=binding.max_tokens,
-                response_schema=binding.response_schema,
-            ):
-                if event.channel_name:
-                    channel_name = event.channel_name
-                if event.delta:
-                    if ttft_ms is None:
-                        ttft_ms = int((time.perf_counter() - t0) * 1000)
-                    chunks.append(event.delta)
-                    yield event.delta
-                if event.is_final:
-                    prompt_tokens = event.prompt_tokens
-                    completion_tokens = event.completion_tokens
-                    cost_usd = event.cost_usd
-        except UpstreamError:
+            try:
+                async for event in self._llm_router.stream(
+                    model_alias=binding.model_alias,
+                    messages=messages,
+                    temperature=binding.temperature,
+                    max_tokens=binding.max_tokens,
+                    response_schema=binding.response_schema,
+                ):
+                    if event.channel_name:
+                        channel_name = event.channel_name
+                    if event.delta:
+                        if ttft_ms is None:
+                            ttft_ms = int((time.perf_counter() - t0) * 1000)
+                        chunks.append(event.delta)
+                        yield event.delta
+                    if event.is_final:
+                        prompt_tokens = event.prompt_tokens
+                        completion_tokens = event.completion_tokens
+                        cost_usd = event.cost_usd
+            except UpstreamError:
+                latency_ms = int((time.perf_counter() - t0) * 1000)
+                await self._usage_repo.record_usage(
+                    request_id=self._request_id,
+                    player_id=self._player.id,
+                    app_id=self._player.app_id,
+                    steam_id=self._player.steam_id,
+                    plugin_name=self._config.plugin_name,
+                    slot_name=slot,
+                    model_alias=binding.model_alias,
+                    channel_name=channel_name,
+                    status="upstream_error",
+                    prompt_tokens=0,
+                    completion_tokens=0,
+                    cost_usd=Decimal("0"),
+                    latency_ms=latency_ms,
+                    ttft_ms=ttft_ms,
+                )
+                raise
+            except (asyncio.CancelledError, GeneratorExit):
+                latency_ms = int((time.perf_counter() - t0) * 1000)
+                est_prompt, est_completion, est_cost = self._llm_router.estimate_partial_cost_usd(
+                    model_alias=binding.model_alias,
+                    channel_name=channel_name,
+                    messages=messages,
+                    output_text="".join(chunks),
+                )
+                await asyncio.shield(
+                    self._usage_repo.record_usage(
+                        request_id=self._request_id,
+                        player_id=self._player.id,
+                        app_id=self._player.app_id,
+                        steam_id=self._player.steam_id,
+                        plugin_name=self._config.plugin_name,
+                        slot_name=slot,
+                        model_alias=binding.model_alias,
+                        channel_name=channel_name,
+                        status="client_cancelled",
+                        prompt_tokens=est_prompt,
+                        completion_tokens=est_completion,
+                        cost_usd=est_cost,
+                        latency_ms=latency_ms,
+                        ttft_ms=ttft_ms,
+                    )
+                )
+                self._accumulated_cost += est_cost
+                raise
+
             latency_ms = int((time.perf_counter() - t0) * 1000)
             await self._usage_repo.record_usage(
                 request_id=self._request_id,
@@ -350,34 +432,25 @@ class ScopedLLMClient:
                 plugin_name=self._config.plugin_name,
                 slot_name=slot,
                 model_alias=binding.model_alias,
-                channel_name=None,
-                status="upstream_error",
-                prompt_tokens=0,
-                completion_tokens=0,
-                cost_usd=Decimal("0"),
+                channel_name=channel_name,
+                status="success",
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                cost_usd=cost_usd,
                 latency_ms=latency_ms,
                 ttft_ms=ttft_ms,
             )
-            raise
+            self._accumulated_cost += cost_usd
+        finally:
+            if reserved_micro > 0:
+                await asyncio.shield(
+                    self._quota_service.release(
+                        app_id=self._player.app_id,
+                        steam_id=self._player.steam_id,
+                        reserved_micro=reserved_micro,
+                    )
+                )
 
-        latency_ms = int((time.perf_counter() - t0) * 1000)
-        await self._usage_repo.record_usage(
-            request_id=self._request_id,
-            player_id=self._player.id,
-            app_id=self._player.app_id,
-            steam_id=self._player.steam_id,
-            plugin_name=self._config.plugin_name,
-            slot_name=slot,
-            model_alias=binding.model_alias,
-            channel_name=channel_name,
-            status="success",
-            prompt_tokens=prompt_tokens,
-            completion_tokens=completion_tokens,
-            cost_usd=cost_usd,
-            latency_ms=latency_ms,
-            ttft_ms=ttft_ms,
-        )
-        self._accumulated_cost += cost_usd
         total_tokens = prompt_tokens + completion_tokens
         await self._rate_limiter.record_tpm(
             self._player.app_id,
@@ -423,6 +496,7 @@ class GatewayService:
         self._plugin_repo = PluginConfigRepository(session)
         self._usage_repo = UsageRepository(session)
         self._audit_repo = AuditLogRepository(session)
+        self._quota_service = QuotaReservationService(redis_client)
 
     def _build_session_store(
         self,
@@ -480,8 +554,15 @@ class GatewayService:
         ):
             raise ForbiddenError("Player is banned or disabled")
 
-        if player.quota_limit_usd is not None and player.total_cost_usd >= player.quota_limit_usd:
-            raise ForbiddenError("Player quota limit exceeded")
+        if player.quota_limit_usd is not None:
+            reserved_micro = await self._quota_service.get_reserved_micro(
+                player.app_id,
+                player.steam_id,
+            )
+            if usd_to_micro(Decimal(str(player.total_cost_usd))) + reserved_micro >= usd_to_micro(
+                player.quota_limit_usd
+            ):
+                raise ForbiddenError("Player quota limit exceeded")
 
         active_bindings = self._plugin_repo.active_bindings_map(config)
         scoped_llm = ScopedLLMClient(
@@ -491,9 +572,11 @@ class GatewayService:
             plugin_config=config,
             bindings_by_slot=active_bindings,
             llm_router=self._llm_router,
+            player_repo=self._player_repo,
             usage_repo=self._usage_repo,
             audit_repo=self._audit_repo,
             rate_limiter=self._rate_limiter,
+            quota_service=self._quota_service,
             settings=self._settings,
         )
         slot_configs = {slot: dict(b.risk_config or {}) for slot, b in active_bindings.items()}
