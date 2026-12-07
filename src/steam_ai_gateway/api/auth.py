@@ -27,6 +27,7 @@ async def login_with_steam(
         session=session,
         steam_client=steam_client,
         settings=settings,
+        plugin_registry=request.app.state.plugin_registry,
     )
     return await service.login_with_steam(payload)
 

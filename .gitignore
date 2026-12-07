@@ -13,8 +13,15 @@ dist/
 *.egg-info/
 .eggs/
 
-# Test, lint, and type-check caches
+# Frontend dependencies and build artifacts
+web/node_modules/
+web/dist/
+web/.vite/
+*.tsbuildinfo
+
+# Test, lint, type-check caches, and local security/probe runs
 tests/
+runs/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/

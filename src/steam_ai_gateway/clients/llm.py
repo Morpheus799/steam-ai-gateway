@@ -50,6 +50,15 @@ class LLMStreamEvent:
     is_final: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class ChannelProbeResult:
+    ok: bool
+    latency_ms: int
+    status_code: int | None = None
+    preview: str = ""
+    error: str | None = None
+
+
 def _summarize_last_user_message(messages: list[ChatMessage]) -> tuple[str, int, int]:
     for msg in reversed(messages):
         if msg.role != "user":
@@ -468,6 +477,75 @@ class LLMRouterService:
             assert last_client_error.client_error is not None
             raise last_client_error.client_error
         raise UpstreamError("Upstream LLM stream failed across all channels")
+
+    async def probe_channel(self, channel: ProviderChannel) -> ChannelProbeResult:
+        """向单个上游渠道发送最小探测请求，返回延迟与连通性状态。"""
+        protocol = (channel.provider_protocol or "openai").strip().lower()
+        if protocol not in SUPPORTED_PROTOCOLS:
+            return ChannelProbeResult(
+                ok=False,
+                latency_ms=0,
+                error=f"Unsupported protocol: '{protocol}'",
+            )
+
+        t0 = time.perf_counter()
+        if self._settings.llm_mock_mode:
+            latency_ms = int((time.perf_counter() - t0) * 1000)
+            return ChannelProbeResult(
+                ok=True,
+                latency_ms=latency_ms,
+                status_code=200,
+                preview=f"[mock:{channel.name}] probe ok",
+            )
+
+        runtime = ChannelRuntime(
+            id=channel.id,
+            name=channel.name,
+            model_alias=channel.model_alias,
+            provider_protocol=protocol,
+            upstream_model=channel.upstream_model,
+            api_base=channel.api_base,
+            api_key=channel.api_key,
+            priority=channel.priority,
+            weight=max(1, channel.weight),
+            rpm_limit=channel.rpm_limit,
+            tpm_limit=channel.tpm_limit,
+            timeout_seconds=min(float(channel.timeout_seconds), 15.0),
+            input_price_per_1m_usd=Decimal(str(channel.input_price_per_1m_usd)),
+            output_price_per_1m_usd=Decimal(str(channel.output_price_per_1m_usd)),
+        )
+        adapter = ADAPTERS[protocol]
+        try:
+            result = await adapter.complete(
+                client=self._http_client,
+                channel=runtime,
+                messages=[ChatMessage(role="user", content="ping")],
+                temperature=0.0,
+                max_tokens=1,
+                response_schema=None,
+            )
+            latency_ms = int((time.perf_counter() - t0) * 1000)
+            return ChannelProbeResult(
+                ok=True,
+                latency_ms=latency_ms,
+                status_code=200,
+                preview=result.content[:120],
+            )
+        except ChannelRequestError as exc:
+            latency_ms = int((time.perf_counter() - t0) * 1000)
+            return ChannelProbeResult(
+                ok=False,
+                latency_ms=latency_ms,
+                status_code=exc.status_code,
+                error=str(exc)[:300],
+            )
+        except Exception as exc:
+            latency_ms = int((time.perf_counter() - t0) * 1000)
+            return ChannelProbeResult(
+                ok=False,
+                latency_ms=latency_ms,
+                error=str(exc)[:300],
+            )
 
     @staticmethod
     def _build_request_kwargs(

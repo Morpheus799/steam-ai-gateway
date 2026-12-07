@@ -1,8 +1,12 @@
+import re
 from functools import lru_cache
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import Field, SecretStr, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_ADMIN_PREFIX_ALLOWED_RE = re.compile(r"^[A-Za-z0-9._/-]+$")
+_RESERVED_TOP_SEGMENTS = frozenset({"api", "healthz"})
 
 DEFAULT_DEV_JWT_SECRET = "dev-only-change-me-at-least-32-bytes-key"
 DEFAULT_DEV_ADMIN_PASSWORD = "dev-admin-change-me"
@@ -25,11 +29,11 @@ class Settings(BaseSettings):
     steam_api_base_url: str = "https://partner.steam-api.com"
     steam_web_api_key: SecretStr = SecretStr("")
     steam_api_timeout_seconds: float = Field(default=5.0, gt=0)
-    steam_allowed_app_ids: list[int] = Field(default_factory=list)
     auth_mock_mode: bool = False
     outbound_proxy: str | None = None
     plugins_dir: str = "plugins"
     plugin_runtime_dir: str = "data/.plugin_runtime"
+    webui_dist_dir: str = "web/dist"
     llm_mock_mode: bool = False
     redis_url: str = "redis://127.0.0.1:6379/0"
     redis_use_fake: bool = True
@@ -46,6 +50,46 @@ class Settings(BaseSettings):
     admin_password: SecretStr = SecretStr(DEFAULT_DEV_ADMIN_PASSWORD)
     admin_session_secret: SecretStr = SecretStr(DEFAULT_DEV_ADMIN_SESSION_SECRET)
     admin_jwt_expire_seconds: int = Field(default=3600, ge=60, le=86400)
+    admin_path_prefix: str = ""
+
+    @field_validator("outbound_proxy", mode="before")
+    @classmethod
+    def normalize_blank_outbound_proxy(cls, value: Any) -> Any:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("admin_path_prefix", mode="before")
+    @classmethod
+    def normalize_admin_path_prefix(cls, value: Any) -> str:
+        if value is None:
+            return ""
+        if not isinstance(value, str):
+            raise ValueError("admin_path_prefix must be a string")
+        cleaned = value.strip().strip("/")
+        if not cleaned:
+            return ""
+        if not _ADMIN_PREFIX_ALLOWED_RE.fullmatch(cleaned) or "//" in cleaned:
+            raise ValueError(
+                "admin_path_prefix must contain only URL-safe path characters "
+                "(A-Z, a-z, 0-9, ., _, -, /)"
+            )
+        segments = cleaned.split("/")
+        if any(seg in ("", ".", "..") for seg in segments):
+            raise ValueError("admin_path_prefix must not contain relative path segments")
+        if segments[0].lower() in _RESERVED_TOP_SEGMENTS:
+            raise ValueError(
+                "admin_path_prefix must not start with reserved paths 'api' or 'healthz'"
+            )
+        return f"/{cleaned}"
+
+    @property
+    def ui_base_path(self) -> str:
+        return f"{self.admin_path_prefix}/ui"
+
+    @property
+    def sqladmin_base_path(self) -> str:
+        return f"{self.admin_path_prefix}/admin"
 
     @model_validator(mode="after")
     def validate_production_security(self) -> "Settings":

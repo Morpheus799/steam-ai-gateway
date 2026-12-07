@@ -127,8 +127,9 @@ def create_admin_views(main_app: FastAPI) -> list[type[ModelView]]:
         safe_name = escape(raw_name)
         registry = getattr(main_app.state, "plugin_registry", None)
         if registry is not None and registry.get_icon(raw_name) is not None:
+            sqladmin_base = escape(main_app.state.settings.sqladmin_base_path)
             return Markup(
-                f'<img src="/admin/plugin-config/icon/{safe_name}" '
+                f'<img src="{sqladmin_base}/plugin-config/icon/{safe_name}" '
                 'width="20" height="20" '
                 'style="vertical-align:middle;margin-right:6px;" alt="" />'
                 f"{safe_name}"

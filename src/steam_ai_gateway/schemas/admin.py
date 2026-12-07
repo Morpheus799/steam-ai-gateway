@@ -1,10 +1,15 @@
 from datetime import datetime
 from decimal import Decimal
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
 from steam_ai_gateway.schemas.common import StrictRequestModel
+
+ProviderProtocolLiteral = Literal["openai", "anthropic", "gemini"]
+ContextModeLiteral = Literal["none", "server_session"]
+BanTypeLiteral = Literal["temporary", "permanent"]
+PlayerSortField = Literal["created_at", "last_login_at", "total_cost_usd", "total_requests"]
 
 
 class AdminLoginRequest(StrictRequestModel):
@@ -82,3 +87,382 @@ class PluginRescanResponse(BaseModel):
     removed: list[str]
     unchanged: list[str]
     synced_configs: int
+
+
+# --- Provider Channels ---
+
+
+class ProviderChannelResponse(BaseModel):
+    id: int
+    name: str
+    model_alias: str
+    provider_protocol: str
+    upstream_model: str
+    api_base: str | None
+    api_key_masked: str
+    priority: int
+    weight: int
+    rpm_limit: int | None
+    tpm_limit: int | None
+    timeout_seconds: float
+    input_price_per_1m_usd: Decimal
+    output_price_per_1m_usd: Decimal
+    is_active: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+class ProviderChannelListResponse(BaseModel):
+    items: list[ProviderChannelResponse]
+    model_aliases: list[str]
+
+
+class ProviderChannelCreateRequest(StrictRequestModel):
+    name: str = Field(min_length=1, max_length=128)
+    model_alias: str = Field(min_length=1, max_length=128)
+    provider_protocol: ProviderProtocolLiteral = "openai"
+    upstream_model: str = Field(min_length=1, max_length=128)
+    api_base: str | None = Field(default=None, max_length=255)
+    api_key: str = Field(min_length=1, max_length=255)
+    priority: int = Field(default=0, ge=-1000, le=1000)
+    weight: int = Field(default=1, ge=1, le=10000)
+    rpm_limit: int | None = Field(default=None, ge=1)
+    tpm_limit: int | None = Field(default=None, ge=1)
+    timeout_seconds: float = Field(default=30.0, gt=0, le=600)
+    input_price_per_1m_usd: Decimal = Field(default=Decimal("0"), ge=Decimal("0"))
+    output_price_per_1m_usd: Decimal = Field(default=Decimal("0"), ge=Decimal("0"))
+    is_active: bool = True
+
+
+class ProviderChannelUpdateRequest(StrictRequestModel):
+    name: str | None = Field(default=None, min_length=1, max_length=128)
+    model_alias: str | None = Field(default=None, min_length=1, max_length=128)
+    provider_protocol: ProviderProtocolLiteral | None = None
+    upstream_model: str | None = Field(default=None, min_length=1, max_length=128)
+    api_base: str | None = Field(default=None, max_length=255)
+    api_key: str | None = Field(default=None, max_length=255)
+    priority: int | None = Field(default=None, ge=-1000, le=1000)
+    weight: int | None = Field(default=None, ge=1, le=10000)
+    rpm_limit: int | None = Field(default=None, ge=1)
+    tpm_limit: int | None = Field(default=None, ge=1)
+    timeout_seconds: float | None = Field(default=None, gt=0, le=600)
+    input_price_per_1m_usd: Decimal | None = Field(default=None, ge=Decimal("0"))
+    output_price_per_1m_usd: Decimal | None = Field(default=None, ge=Decimal("0"))
+    is_active: bool | None = None
+
+
+class ProviderChannelDeleteResponse(BaseModel):
+    deleted: bool = True
+    id: int
+
+
+class ProviderChannelTestResponse(BaseModel):
+    channel_id: int
+    channel_name: str
+    ok: bool
+    latency_ms: int
+    status_code: int | None = None
+    preview: str = ""
+    error: str | None = None
+
+
+# --- Plugins & LLM Slot Bindings ---
+
+
+class PluginBindingItemResponse(BaseModel):
+    id: int
+    plugin_config_id: int
+    slot_name: str
+    model_alias: str
+    temperature: float
+    max_tokens: int
+    response_schema: dict[str, Any] | None
+    rpm_limit: int | None
+    tpm_limit: int | None
+    max_input_chars: int | None
+    risk_config: dict[str, Any] | None
+    is_active: bool
+    slot_description: str
+    supports_stream: bool
+    supports_image: bool
+    supports_audio: bool
+    declared_in_manifest: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+class PluginConfigItemResponse(BaseModel):
+    id: int
+    app_id: int
+    plugin_name: str
+    display_name: str
+    version: str
+    author: str
+    description: str
+    max_input_chars: int
+    max_llm_calls_per_request: int
+    plugin_settings: dict[str, Any] | None
+    context_mode: str
+    max_history_turns: int
+    max_total_turns: int
+    session_idle_ttl_seconds: int
+    session_max_lifetime_seconds: int
+    max_concurrent_sessions: int
+    is_active: bool
+    loaded: bool
+    package_format: Literal["py", "zip", "manual"] | None
+    source_filename: str | None
+    has_icon: bool
+    icon_etag: str | None
+    file_hash: str | None
+    llm_bindings: list[PluginBindingItemResponse]
+    created_at: datetime
+    updated_at: datetime
+
+
+class PluginDeleteResponse(BaseModel):
+    deleted_config_ids: list[int]
+    plugin_name: str
+    file_deleted: bool
+    deleted_filename: str | None = None
+
+
+class PluginInventorySummary(BaseModel):
+    total_configs: int
+    active_configs: int
+    loaded_plugins: int
+    zip_plugins: int
+    py_plugins: int
+
+
+class PluginListResponse(BaseModel):
+    items: list[PluginConfigItemResponse]
+    available_model_aliases: list[str]
+    summary: PluginInventorySummary
+
+
+class PluginConfigUpdateRequest(StrictRequestModel):
+    is_active: bool | None = None
+    max_input_chars: int | None = Field(default=None, ge=1, le=200000)
+    max_llm_calls_per_request: int | None = Field(default=None, ge=1, le=20)
+    context_mode: ContextModeLiteral | None = None
+    max_history_turns: int | None = Field(default=None, ge=1, le=500)
+    max_total_turns: int | None = Field(default=None, ge=1, le=5000)
+    session_idle_ttl_seconds: int | None = Field(default=None, ge=60, le=2592000)
+    session_max_lifetime_seconds: int | None = Field(default=None, ge=60, le=31536000)
+    max_concurrent_sessions: int | None = Field(default=None, ge=1, le=100)
+    plugin_settings: dict[str, Any] | None = None
+
+
+class PluginBindingUpdateRequest(StrictRequestModel):
+    model_alias: str | None = Field(default=None, max_length=128)
+    temperature: float | None = Field(default=None, ge=0.0, le=2.0)
+    max_tokens: int | None = Field(default=None, ge=1, le=131072)
+    response_schema: dict[str, Any] | None = None
+    rpm_limit: int | None = Field(default=None, ge=1)
+    tpm_limit: int | None = Field(default=None, ge=1)
+    max_input_chars: int | None = Field(default=None, ge=1, le=200000)
+    risk_config: dict[str, Any] | None = None
+    is_active: bool | None = None
+
+
+# --- Players & Bans ---
+
+
+class PlayerItemResponse(BaseModel):
+    id: int
+    app_id: int
+    steam_id: str
+    total_requests: int
+    total_prompt_tokens: int
+    total_completion_tokens: int
+    total_cost_usd: Decimal
+    quota_limit_usd: Decimal | None
+    last_login_at: datetime | None
+    is_active: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+class PaginatedPlayersResponse(BaseModel):
+    items: list[PlayerItemResponse]
+    total: int
+    page: int
+    page_size: int
+
+
+class PlayerUpdateRequest(StrictRequestModel):
+    quota_limit_usd: Decimal | None = Field(default=None, ge=Decimal("0"))
+    is_active: bool | None = None
+
+
+class PlayerBanItemResponse(BaseModel):
+    id: int
+    app_id: int
+    steam_id: str
+    ban_type: str
+    reason: str
+    operator: str
+    expire_at: datetime | None
+    is_active: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+class PaginatedBansResponse(BaseModel):
+    items: list[PlayerBanItemResponse]
+    total: int
+    page: int
+    page_size: int
+
+
+class PlayerBanCreateRequest(StrictRequestModel):
+    app_id: int = Field(ge=1)
+    steam_id: str = Field(min_length=1, max_length=32)
+    ban_type: BanTypeLiteral = "temporary"
+    duration_seconds: int | None = Field(default=None, ge=60, le=315360000)
+    reason: str = Field(min_length=1, max_length=500)
+
+
+class PlayerBanUnbanResponse(BaseModel):
+    ban_id: int
+    app_id: int
+    steam_id: str
+    deactivated_count: int
+
+
+# --- Usage & Audit Logs ---
+
+
+class UsageLogItemResponse(BaseModel):
+    id: int
+    request_id: str
+    app_id: int
+    steam_id: str
+    plugin_name: str
+    slot_name: str
+    model_alias: str
+    channel_name: str | None
+    status: str
+    prompt_tokens: int
+    completion_tokens: int
+    cost_usd: Decimal
+    latency_ms: int
+    ttft_ms: int | None
+    created_at: datetime
+
+
+class PaginatedUsageLogsResponse(BaseModel):
+    items: list[UsageLogItemResponse]
+    total: int
+    page: int
+    page_size: int
+
+
+class AuditLogItemResponse(BaseModel):
+    id: int
+    app_id: int
+    request_id: str
+    steam_id: str
+    plugin_name: str
+    event_type: str
+    matched_rule: str | None
+    player_input: str | None
+    model_output: str | None
+    prompt_tokens: int | None
+    completion_tokens: int | None
+    created_at: datetime
+
+
+class PaginatedAuditLogsResponse(BaseModel):
+    items: list[AuditLogItemResponse]
+    total: int
+    page: int
+    page_size: int
+
+
+class RequestTraceResponse(BaseModel):
+    request_id: str
+    usage_logs: list[UsageLogItemResponse]
+    audit_logs: list[AuditLogItemResponse]
+
+
+# --- System Settings & Admin Credentials ---
+
+
+class EditableSystemSettings(BaseModel):
+    steam_api_base_url: str
+    steam_web_api_key_masked: str
+    has_steam_web_api_key: bool
+    steam_api_timeout_seconds: float
+    jwt_expire_seconds: int
+    admin_jwt_expire_seconds: int
+    rate_limit_rpm_default: int
+    rate_limit_tpm_default: int
+    cooldown_strike_threshold: int
+    cooldown_duration_seconds: int
+    audit_sample_rate: float
+    max_images_per_request: int
+    max_image_bytes: int
+    max_audios_per_request: int
+    max_audio_bytes: int
+
+
+class AdminAccountStatus(BaseModel):
+    username: str
+    has_password_override: bool
+    credentials_version: int
+
+
+class ReadonlyRuntimeInfo(BaseModel):
+    app_name: str
+    app_env: str
+    debug: bool
+    log_level: str
+    db_dialect: str
+    redis_mode: str
+    auth_mock_mode: bool
+    llm_mock_mode: bool
+    plugins_dir: str
+    ui_base_path: str
+    sqladmin_base_path: str
+    outbound_proxy_configured: bool
+
+
+class SystemSettingsResponse(BaseModel):
+    editable: EditableSystemSettings
+    overridden_keys: list[str]
+    admin_account: AdminAccountStatus
+    readonly: ReadonlyRuntimeInfo
+
+
+class SystemSettingsUpdateRequest(StrictRequestModel):
+    steam_api_base_url: str | None = Field(default=None, min_length=1, max_length=255)
+    steam_web_api_key: str | None = Field(default=None, max_length=255)
+    clear_steam_web_api_key: bool = False
+    steam_api_timeout_seconds: float | None = Field(default=None, gt=0, le=120)
+    jwt_expire_seconds: int | None = Field(default=None, ge=60, le=86400)
+    admin_jwt_expire_seconds: int | None = Field(default=None, ge=60, le=86400)
+    rate_limit_rpm_default: int | None = Field(default=None, ge=1, le=100000)
+    rate_limit_tpm_default: int | None = Field(default=None, ge=100, le=100000000)
+    cooldown_strike_threshold: int | None = Field(default=None, ge=1, le=1000)
+    cooldown_duration_seconds: int | None = Field(default=None, ge=10, le=86400)
+    audit_sample_rate: float | None = Field(default=None, ge=0.0, le=1.0)
+    max_images_per_request: int | None = Field(default=None, ge=1, le=16)
+    max_image_bytes: int | None = Field(default=None, ge=1024, le=52428800)
+    max_audios_per_request: int | None = Field(default=None, ge=1, le=8)
+    max_audio_bytes: int | None = Field(default=None, ge=1024, le=52428800)
+
+
+class AdminCredentialsUpdateRequest(StrictRequestModel):
+    current_password: str = Field(min_length=1, max_length=256)
+    new_username: str | None = Field(default=None, min_length=1, max_length=128)
+    new_password: str | None = Field(default=None, min_length=8, max_length=256)
+
+
+class AdminCredentialsUpdateResponse(BaseModel):
+    access_token: str
+    token_type: Literal["bearer"] = "bearer"
+    expires_in: int
+    username: str
+    credentials_version: int

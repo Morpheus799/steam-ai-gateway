@@ -1,3 +1,5 @@
+from collections.abc import Sequence
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,6 +18,25 @@ class PluginConfigRepository:
         )
         result = await self._session.execute(stmt)
         return result.scalar_one_or_none()
+
+    async def has_active_plugin_for_app(
+        self,
+        app_id: int,
+        plugin_names: Sequence[str],
+    ) -> bool:
+        if not plugin_names:
+            return False
+        stmt = (
+            select(PluginConfig.id)
+            .where(
+                PluginConfig.app_id == app_id,
+                PluginConfig.plugin_name.in_(plugin_names),
+                PluginConfig.is_active.is_(True),
+            )
+            .limit(1)
+        )
+        result = await self._session.execute(stmt)
+        return result.scalar_one_or_none() is not None
 
     async def sync_discovered_plugins(self, plugin_registry: PluginRegistry) -> int:
         """将目录扫描到的插件清单与声明槽位同步至数据库，便于后台直接绑定模型与风控参数。"""

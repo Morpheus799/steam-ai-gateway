@@ -1,6 +1,7 @@
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 from redis.asyncio import Redis
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from steam_ai_gateway.core.config import Settings
@@ -10,6 +11,12 @@ from steam_ai_gateway.models.risk import PlayerBan
 from steam_ai_gateway.repositories.player import PlayerRepository
 from steam_ai_gateway.repositories.risk import PlayerBanRepository
 from steam_ai_gateway.services.rate_limit import RateLimitService
+
+
+def _as_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
 
 
 class BanService:
@@ -82,3 +89,60 @@ class BanService:
         await self._session.commit()
         await self._rate_limiter.remove_from_blacklist(app_id, steam_id)
         return deactivated
+
+    async def sync_player_active_state(self, *, player: Player, is_active: bool) -> Player:
+        """同步玩家启用状态与 Redis 黑名单；重新启用时保留仍生效的封禁记录。"""
+        if not is_active:
+            player.is_active = False
+            await self._session.commit()
+            await self._rate_limiter.add_to_blacklist(
+                player.app_id,
+                player.steam_id,
+                reason="disabled_by_admin",
+                ttl_seconds=None,
+            )
+            return player
+
+        now = utc_now()
+        stmt = select(PlayerBan).where(
+            PlayerBan.app_id == player.app_id,
+            PlayerBan.steam_id == player.steam_id,
+            PlayerBan.is_active.is_(True),
+        )
+        bans = list((await self._session.execute(stmt)).scalars().all())
+        active_permanent: PlayerBan | None = None
+        latest_temp: tuple[datetime, PlayerBan] | None = None
+
+        for ban in bans:
+            if ban.expire_at is None:
+                active_permanent = ban
+                break
+            exp_utc = _as_utc(ban.expire_at)
+            if exp_utc > now and (latest_temp is None or exp_utc > latest_temp[0]):
+                latest_temp = (exp_utc, ban)
+
+        if active_permanent is not None:
+            player.is_active = False
+            await self._session.commit()
+            await self._rate_limiter.add_to_blacklist(
+                player.app_id,
+                player.steam_id,
+                reason=active_permanent.reason,
+                ttl_seconds=None,
+            )
+            return player
+
+        player.is_active = True
+        await self._session.commit()
+        if latest_temp is not None:
+            exp_utc, temp_ban = latest_temp
+            ttl_seconds = max(1, int((exp_utc - now).total_seconds()))
+            await self._rate_limiter.add_to_blacklist(
+                player.app_id,
+                player.steam_id,
+                reason=temp_ban.reason,
+                ttl_seconds=ttl_seconds,
+            )
+        else:
+            await self._rate_limiter.remove_from_blacklist(player.app_id, player.steam_id)
+        return player

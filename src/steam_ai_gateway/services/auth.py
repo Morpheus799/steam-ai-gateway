@@ -2,9 +2,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from steam_ai_gateway.clients.steam import SteamClient
 from steam_ai_gateway.core.config import Settings
-from steam_ai_gateway.core.exceptions import ForbiddenError
+from steam_ai_gateway.core.exceptions import ForbiddenError, GatewayError
 from steam_ai_gateway.core.security import create_access_token
+from steam_ai_gateway.plugins_core.registry import PluginRegistry
 from steam_ai_gateway.repositories.player import PlayerRepository
+from steam_ai_gateway.repositories.plugin import PluginConfigRepository
 from steam_ai_gateway.schemas.auth import SteamAuthRequest, SteamAuthResponse
 
 
@@ -14,16 +16,52 @@ class AuthService:
         session: AsyncSession,
         steam_client: SteamClient,
         settings: Settings,
+        plugin_registry: PluginRegistry,
     ) -> None:
         self._session = session
         self._steam_client = steam_client
         self._settings = settings
+        self._plugin_registry = plugin_registry
         self._player_repo = PlayerRepository(session)
+        self._plugin_repo = PluginConfigRepository(session)
+
+    async def _validate_app_against_plugins(
+        self,
+        *,
+        app_id: int,
+        plugin_name: str | None,
+    ) -> None:
+        if plugin_name is not None:
+            cleaned = plugin_name.strip()
+            if not cleaned:
+                raise GatewayError(
+                    status_code=422,
+                    code="VALIDATION_ERROR",
+                    message="plugin_name must not be blank",
+                )
+            plugin = self._plugin_registry.get(cleaned)
+            if app_id not in plugin.manifest.allowed_app_ids:
+                raise ForbiddenError("AppID is not allowed for this plugin")
+            config = await self._plugin_repo.get_by_app_and_name(app_id, cleaned)
+            if config is None or not config.is_active:
+                raise ForbiddenError("Plugin is not enabled for this app")
+            return
+
+        loaded_for_app = [
+            manifest.name
+            for manifest in self._plugin_registry.list_manifests()
+            if app_id in manifest.allowed_app_ids
+        ]
+        if not loaded_for_app:
+            raise ForbiddenError("AppID is not allowed by any loaded plugin")
+        if not await self._plugin_repo.has_active_plugin_for_app(app_id, loaded_for_app):
+            raise ForbiddenError("No active plugin is enabled for this AppID")
 
     async def login_with_steam(self, payload: SteamAuthRequest) -> SteamAuthResponse:
-        allowed_apps = self._settings.steam_allowed_app_ids
-        if allowed_apps and payload.app_id not in allowed_apps:
-            raise ForbiddenError("AppID is not allowed")
+        await self._validate_app_against_plugins(
+            app_id=payload.app_id,
+            plugin_name=payload.plugin_name,
+        )
 
         steam_result = await self._steam_client.authenticate_ticket(
             app_id=payload.app_id,

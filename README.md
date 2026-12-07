@@ -13,8 +13,10 @@
 3. **三协议原生适配器与自研多渠道路由**：基于 `httpx.AsyncClient` 实现 OpenAI Chat Completions（默认）、Anthropic Messages 与 Google Gemini 三套原生协议适配器；`LLMRouterService` 按 `model_alias` 分组、按 `priority` 升序分层、层内按 `weight` 加权随机分发，支持 60 秒单渠道 RPM/TPM 滑窗限流、上游异常冷却与自动故障切换，并按渠道配置的每百万 Token 单价核算非流式与流式美元费用。
 4. **多模态图片与音频输入**：`POST /api/game/{plugin_name}` 同时支持 `application/json`（内联 Base64）与 `multipart/form-data`（二进制文件上传）；网关强制校验槽位模态声明（`supports_image`、`supports_audio`）、MIME 与音频格式白名单、二进制魔数头、媒体数量与字节上限，并拒绝外部 URL 防止 SSRF；会话历史与抽样审计仅保存文本与媒体摘要，不写入原始 Base64。
 5. **限流、槽位风控透传、会话托管与封禁同步**：基于 Redis 滑动窗口限制全局及按槽位 RPM/TPM 与重复输入自动冷却；通过 `plugin_llm_bindings.risk_config` 向插件透传槽位级自定义规则字典（`ctx.slot_configs`）；提供受 4 项硬上限约束的服务端 Redis 会话存储（空闲 TTL、绝对最长寿命、最大历史/累计轮数与 64 KiB 容量、单玩家并发会话数）；`BanService` 同步维护数据库封禁记录与 Redis 黑名单。
-6. **独立鉴权管理后台（SQLAdmin）**：挂载于 `/admin`，使用独立管理员会话认证管理 7 张业务表，支持 `provider_channels` API Key 列表与详情脱敏、渠道变更热刷新路由、插件目录一键重扫以及封禁记录与 Redis 黑名单联动。
-7. **统计看板后端 REST API 与结构化日志**：在独立管理员 JWT 鉴权保护下提供总览、时间序列与多维分组统计接口；HTTP 中间件注入 `X-Request-ID` 并输出脱敏单行 JSON 日志。
+6. **双管理后台（独立 WebUI 控制台 + SQLAdmin）**：
+   - 独立 WebUI 控制台构建为纯静态产物（`web/dist`）并由 FastAPI 主进程托管于 `/ui`，采用独立管理员 JWT 鉴权，支持默认跟随操作系统主题（无系统偏好时默认深色）与顶栏手动切换，提供总览看板、模型渠道池、插件与槽位配置、玩家限额与封禁、调用与审计日志及多槽位 `request_id` 链路追踪。
+   - 保留 `SQLAdmin` 挂载于 `/admin`，使用独立会话认证查看与编辑 7 张底层业务表。
+7. **管理员 REST API 与结构化日志**：在独立管理员 JWT 鉴权保护下提供统计聚合、模型渠道 CRUD 与连通性探测、插件与槽位配置、玩家与封禁管理以及分页日志查询接口；HTTP 中间件注入 `X-Request-ID` 并输出脱敏单行 JSON 日志。
 
 ---
 
@@ -42,7 +44,7 @@ steam-ai-gateway/
 │   ├── schemas/                   # Pydantic 严格请求/响应模型
 │   ├── services/                  # 鉴权、网关编排、限流、会话托管与封禁服务
 │   └── main.py                    # 应用工厂、lifespan 与中间件装配
-├── tests/                         # pytest 自动化测试套件（30 项用例）
+├── web/                           # React + Vite + TypeScript 独立管理控制台前端
 ├── .env.example                   # 环境变量模板
 ├── alembic.ini
 └── pyproject.toml
@@ -89,16 +91,27 @@ REDIS_USE_FAKE=true
 uv run alembic upgrade head
 ```
 
-### 4. 启动服务
+### 4. 构建 WebUI 控制台（可选，单进程托管于 `/ui`）
+
+需要 Node.js 与 `pnpm`：
+
+```powershell
+pnpm --dir web install
+pnpm --dir web build
+```
+
+若仅进行前端开发调试，可先启动后端服务，再执行 `pnpm --dir web dev`（Vite 自动将 `/api` 与 `/admin` 代理至 `http://127.0.0.1:8000`）。
+
+### 5. 启动服务
 
 ```powershell
 uv run uvicorn steam_ai_gateway.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-启动后可访问以下地址：
+启动后可访问以下地址（若配置了 `ADMIN_PATH_PREFIX`，WebUI 与 SQLAdmin 路径前自动附加 `/<ADMIN_PATH_PREFIX>`；`/docs`、`/redoc` 与 `/openapi.json` 默认关闭隐藏）：
 - 健康检查：`http://127.0.0.1:8000/healthz`
-- OpenAPI 文档：`http://127.0.0.1:8000/docs`
-- SQLAdmin 管理后台：`http://127.0.0.1:8000/admin`（默认开发账号 `admin`，密码见 `.env` 中 `ADMIN_PASSWORD`）
+- WebUI 管理控制台：`http://127.0.0.1:8000/ui`（默认开发账号 `admin`，密码见 `.env` 中 `ADMIN_PASSWORD`）
+- SQLAdmin 底层数据表：`http://127.0.0.1:8000/admin`
 
 ---
 
@@ -119,11 +132,11 @@ uv run uvicorn steam_ai_gateway.main:app --host 127.0.0.1 --port 8000 --reload
 | `STEAM_API_BASE_URL` | `https://partner.steam-api.com` | Steam Web API 基地址 |
 | `STEAM_WEB_API_KEY` | 空字符串 | Steam Publisher Web API Key |
 | `STEAM_API_TIMEOUT_SECONDS` | `5.0` | Steam Web API 请求超时时间（秒） |
-| `STEAM_ALLOWED_APP_IDS` | `[480]` | 允许登录的 Steam `AppID` JSON 列表（为空时不限制） |
 | `AUTH_MOCK_MODE` | `false` | 模拟 Steam 鉴权开关（接受 `mock:<steam_id>` 票据，`prod` 禁止开启） |
 | `OUTBOUND_PROXY` | 空 | 可选出站 HTTP 代理地址（网关禁用环境变量自动代理继承） |
 | `PLUGINS_DIR` | `plugins` | 动态插件目录路径（同时加载 `.zip` 与 `.py`） |
 | `PLUGIN_RUNTIME_DIR` | `data/.plugin_runtime` | `.zip` 插件包安全解压运行目录 |
+| `WEBUI_DIST_DIR` | `web/dist` | WebUI 静态构建产物目录（托管于 `/ui`） |
 | `LLM_MOCK_MODE` | `false` | 模拟模型响应开关（`prod` 禁止开启） |
 | `REDIS_URL` | `redis://127.0.0.1:6379/0` | Redis 连接地址 |
 | `REDIS_USE_FAKE` | `true` | 使用内存 `fakeredis` 开关（`prod` 禁止开启） |
@@ -140,6 +153,7 @@ uv run uvicorn steam_ai_gateway.main:app --host 127.0.0.1 --port 8000 --reload
 | `ADMIN_PASSWORD` | 开发占位值 | 管理员密码（`prod` 环境必须修改） |
 | `ADMIN_SESSION_SECRET` | 开发占位值 | 后台会话与管理员 JWT 独立签名密钥（`prod` 必须修改且不少于 32 字节） |
 | `ADMIN_JWT_EXPIRE_SECONDS` | `3600` | 管理员 API JWT 有效期（秒，范围 `60` 至 `86400`） |
+| `ADMIN_PATH_PREFIX` | 空字符串 | WebUI 与 SQLAdmin 的可选路径前缀（例如 `portal-9x2k` 时挂载至 `/portal-9x2k/ui` 与 `/portal-9x2k/admin`，不影响 `/api/*`） |
 
 ---
 
@@ -147,7 +161,7 @@ uv run uvicorn steam_ai_gateway.main:app --host 127.0.0.1 --port 8000 --reload
 
 ### 1. 基础与玩家鉴权
 - `GET /healthz`：存活探针，返回 `{"status": "ok"}`。
-- `POST /api/auth/steam`：提交 `{"app_id": 480, "ticket": "...", "identity": null}`，返回玩家 Bearer JWT。
+- `POST /api/auth/steam`：提交 `{"app_id": 480, "ticket": "...", "identity": null, "plugin_name": null}`（`plugin_name` 可选；传入时校验指定插件存在、支持该 `app_id` 且已启用，未传入时校验该 `app_id` 存在至少 1 个已加载且已启用的插件），返回可访问该 `app_id` 下全部已启用插件的玩家 Bearer JWT。
 - `GET /api/auth/me`：携带玩家 `Authorization: Bearer <token>`，返回当前玩家声明信息。
 
 ### 2. 游戏插件调用与服务端会话（需玩家 JWT）

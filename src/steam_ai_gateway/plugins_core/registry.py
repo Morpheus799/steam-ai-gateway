@@ -294,6 +294,10 @@ class PluginRegistry:
         entry = self._find_entry_by_name(plugin_name)
         return entry.sha256 if entry is not None else None
 
+    def get_file_path(self, plugin_name: str) -> Path | None:
+        entry = self._find_entry_by_name(plugin_name)
+        return entry.file_path if entry is not None else None
+
     def get_icon(self, plugin_name: str) -> PluginIcon | None:
         entry = self._find_entry_by_name(plugin_name)
         return entry.icon if entry is not None else None

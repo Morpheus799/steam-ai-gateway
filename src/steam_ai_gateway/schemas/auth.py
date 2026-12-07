@@ -10,6 +10,7 @@ class SteamAuthRequest(StrictRequestModel):
     app_id: int = Field(ge=1)
     ticket: str = Field(min_length=1, max_length=4096)
     identity: str | None = Field(default=None, max_length=128)
+    plugin_name: str | None = Field(default=None, min_length=1, max_length=64)
 
 
 class SteamAuthResponse(BaseModel):

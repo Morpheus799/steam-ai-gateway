@@ -38,7 +38,12 @@ async def get_current_admin(
     if credentials is None or credentials.scheme.lower() != "bearer":
         raise AuthError("Missing admin bearer token")
     settings = request.app.state.settings
-    return decode_admin_access_token(credentials.credentials, settings)
+    expected_cv = int(getattr(request.app.state, "admin_credentials_version", 0))
+    return decode_admin_access_token(
+        credentials.credentials,
+        settings,
+        expected_credentials_version=expected_cv,
+    )
 
 
 CurrentPlayer = Annotated[PlayerClaims, Depends(get_current_player)]

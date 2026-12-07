@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Steam AI Gateway 控制台</title>
+    <script>
+      (function () {
+        try {
+          var key = 'steam-ai-gateway:theme';
+          var stored = localStorage.getItem(key);
+          var resolved = 'dark';
+          if (stored === 'light' || stored === 'dark') {
+            resolved = stored;
+          } else if (typeof window.matchMedia === 'function') {
+            if (window.matchMedia('(prefers-color-scheme: light)').matches) {
+              resolved = 'light';
+            } else if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
+              resolved = 'dark';
+            } else {
+              resolved = 'dark';
+            }
+          }
+          document.documentElement.classList.toggle('dark', resolved === 'dark');
+          document.documentElement.style.colorScheme = resolved;
+        } catch (_e) {
+          document.documentElement.classList.add('dark');
+          document.documentElement.style.colorScheme = 'dark';
+        }
+      })();
+    </script>
+  </head>
+  <body class="bg-background text-foreground antialiased">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

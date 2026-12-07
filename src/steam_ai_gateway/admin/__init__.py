@@ -16,7 +16,7 @@ def setup_admin(
     admin = Admin(
         app=app,
         engine=engine,
-        base_url="/admin",
+        base_url=settings.sqladmin_base_path,
         title=f"{settings.app_name} Admin",
         authentication_backend=AdminAuth(settings),
         debug=settings.debug,
