@@ -136,7 +136,6 @@ def create_admin_views(main_app: FastAPI) -> list[type[ModelView]]:
             PluginConfig.plugin_name,
             PluginConfig.display_name,
             PluginConfig.version,
-            PluginConfig.context_mode,
             PluginConfig.max_input_chars,
             PluginConfig.max_llm_calls_per_request,
             PluginConfig.is_active,

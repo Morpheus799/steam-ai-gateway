@@ -58,6 +58,7 @@ class LLMSlotSpec:
     supports_stream: bool = False
     supports_image: bool = False
     supports_audio: bool = False
+    default_reasoning_effort: ReasoningEffort | None = None
     context_mode: SlotContextMode = "none"
     anti_rollback: bool = False
     max_context_bytes: int | None = None

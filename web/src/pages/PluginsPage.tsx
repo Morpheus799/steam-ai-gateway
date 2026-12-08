@@ -32,13 +32,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { Input, Label, NativeSelect, Textarea } from '@/components/ui/input';
+import { Input, Label, Textarea } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ApiError, apiDownloadFile, apiRequest, buildQueryString } from '@/lib/api';
 import { cn, parseJsonObjectField, parsePositiveInt, stringifyJsonPretty } from '@/lib/utils';
 import type {
-  ContextMode,
   PluginBindingItem,
   PluginBindingUpdatePayload,
   PluginConfigItem,
@@ -350,7 +349,7 @@ export function PluginsPage() {
                       <Badge variant="destructive">未加载</Badge>
                     ) : null}
                     <Badge variant="secondary">
-                      {cfg.context_mode === 'server_session' ? '服务端会话' : '无状态'}
+                      {summarizePluginContextLabel(cfg)}
                     </Badge>
                     <Badge variant={boundSlots === totalSlots && totalSlots > 0 ? 'success' : 'warning'}>
                       槽位 {boundSlots}/{totalSlots} 已激活
@@ -626,6 +625,87 @@ function formatByteSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+function summarizePluginContextLabel(cfg: PluginConfigItem): string {
+  const hasEncrypted = cfg.llm_bindings.some((b) => b.context_mode === 'encrypted_client');
+  const hasServer = cfg.llm_bindings.some((b) => b.context_mode === 'server_session');
+  if (hasEncrypted && hasServer) return '混合上下文';
+  if (hasEncrypted) return '加密回传';
+  if (hasServer) return '服务端会话';
+  return '无状态';
+}
+
+function resolveSlotContextBadge(
+  binding: PluginBindingItem,
+): { label: string; variant: 'secondary' | 'outline'; title: string } {
+  if (binding.context_mode === 'encrypted_client') {
+    const extras: string[] = [];
+    if (binding.max_context_bytes !== null) {
+      extras.push(`上限 ${formatByteSize(binding.max_context_bytes)}`);
+    }
+    if (binding.max_history_turns !== null) {
+      extras.push(`最多 ${binding.max_history_turns} 轮`);
+    }
+    return {
+      label: `上下文：加密回传${binding.anti_rollback ? ' · 防回滚' : ''}`,
+      variant: 'secondary',
+      title: extras.length > 0 ? extras.join('，') : '使用全局默认上下文上限',
+    };
+  }
+  if (binding.context_mode === 'server_session') {
+    return {
+      label: '上下文：服务端会话',
+      variant: 'secondary',
+      title: '由槽位清单声明的网关 Redis 服务端会话',
+    };
+  }
+  return {
+    label: '上下文：无状态',
+    variant: 'outline',
+    title: '单轮无状态调用，不保存多轮对话历史',
+  };
+}
+
+function resolveSlotThinkingBadge(
+  binding: PluginBindingItem,
+  pluginSettings: Record<string, unknown> | null,
+): { label: string; variant: 'secondary' | 'outline' } {
+  const settings = pluginSettings ?? {};
+  const mergedExtra: Record<string, unknown> = {};
+  const globalExtra = settings.extra_body;
+  if (globalExtra && typeof globalExtra === 'object' && !Array.isArray(globalExtra)) {
+    Object.assign(mergedExtra, globalExtra as Record<string, unknown>);
+  }
+  const slotExtra = settings[`${binding.slot_name}_extra_body`];
+  if (slotExtra && typeof slotExtra === 'object' && !Array.isArray(slotExtra)) {
+    Object.assign(mergedExtra, slotExtra as Record<string, unknown>);
+  }
+
+  if (typeof mergedExtra.enable_thinking === 'boolean') {
+    return mergedExtra.enable_thinking
+      ? { label: '思考：开启', variant: 'secondary' }
+      : { label: '思考：关闭', variant: 'outline' };
+  }
+  const thinkingObj = mergedExtra.thinking;
+  if (thinkingObj && typeof thinkingObj === 'object' && !Array.isArray(thinkingObj)) {
+    const tType = (thinkingObj as Record<string, unknown>).type;
+    if (tType === 'disabled') return { label: '思考：关闭', variant: 'outline' };
+    if (tType === 'enabled') return { label: '思考：开启', variant: 'secondary' };
+  }
+  if (typeof settings.disable_thinking === 'boolean') {
+    return settings.disable_thinking
+      ? { label: '思考：关闭', variant: 'outline' }
+      : { label: '思考：开启', variant: 'secondary' };
+  }
+  const effort = binding.default_reasoning_effort;
+  if (effort === 'none') {
+    return { label: '思考：关闭', variant: 'outline' };
+  }
+  if (effort && effort !== 'auto') {
+    return { label: `思考：开启 (${effort})`, variant: 'secondary' };
+  }
+  return { label: '思考：模型默认', variant: 'outline' };
+}
+
 function SummaryStat({ label, value }: { label: string; value: number }) {
   return (
     <Card>
@@ -711,6 +791,7 @@ function PluginDetailDrawerBody({
                 <SlotBindingEditorCard
                   key={binding.id}
                   pluginConfigId={plugin.id}
+                  pluginSettings={plugin.plugin_settings}
                   binding={binding}
                   availableAliases={availableAliases}
                   onSaved={onSaved}
@@ -738,7 +819,6 @@ function PluginPolicyEditor({
   const [isActive, setIsActive] = useState(plugin.is_active);
   const [maxInputChars, setMaxInputChars] = useState(String(plugin.max_input_chars));
   const [maxCalls, setMaxCalls] = useState(String(plugin.max_llm_calls_per_request));
-  const [contextMode, setContextMode] = useState<ContextMode>(plugin.context_mode);
   const [maxHistoryTurns, setMaxHistoryTurns] = useState(String(plugin.max_history_turns));
   const [maxTotalTurns, setMaxTotalTurns] = useState(String(plugin.max_total_turns));
   const [idleTtl, setIdleTtl] = useState(String(plugin.session_idle_ttl_seconds));
@@ -752,7 +832,6 @@ function PluginPolicyEditor({
     setIsActive(plugin.is_active);
     setMaxInputChars(String(plugin.max_input_chars));
     setMaxCalls(String(plugin.max_llm_calls_per_request));
-    setContextMode(plugin.context_mode);
     setMaxHistoryTurns(String(plugin.max_history_turns));
     setMaxTotalTurns(String(plugin.max_total_turns));
     setIdleTtl(String(plugin.session_idle_ttl_seconds));
@@ -762,6 +841,10 @@ function PluginPolicyEditor({
   }, [plugin]);
 
   const jsonCheck = useMemo(() => parseJsonObjectField(settingsText), [settingsText]);
+  const serverSessionSlots = useMemo(
+    () => plugin.llm_bindings.filter((b) => b.context_mode === 'server_session'),
+    [plugin.llm_bindings],
+  );
 
   const saveMutation = useMutation({
     mutationFn: () => {
@@ -770,7 +853,6 @@ function PluginPolicyEditor({
         is_active: isActive,
         max_input_chars: Number(maxInputChars),
         max_llm_calls_per_request: Number(maxCalls),
-        context_mode: contextMode,
         max_history_turns: Number(maxHistoryTurns),
         max_total_turns: Number(maxTotalTurns),
         session_idle_ttl_seconds: Number(idleTtl),
@@ -809,7 +891,7 @@ function PluginPolicyEditor({
         <Switch checked={isActive} onCheckedChange={setIsActive} />
       </div>
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <div className="space-y-1.5">
           <Label>默认最大输入字符数</Label>
           <Input
@@ -828,21 +910,18 @@ function PluginPolicyEditor({
             onChange={(e) => setMaxCalls(e.target.value)}
           />
         </div>
-        <div className="space-y-1.5">
-          <Label>上下文模式 (context_mode)</Label>
-          <NativeSelect
-            value={contextMode}
-            onChange={(e) => setContextMode(e.target.value as ContextMode)}
-          >
-            <option value="none">none (无状态)</option>
-            <option value="server_session">server_session (服务端 Redis 会话)</option>
-          </NativeSelect>
-        </div>
       </div>
 
-      {contextMode === 'server_session' ? (
+      {serverSessionSlots.length > 0 ? (
         <div className="rounded-lg border border-border bg-muted/30 p-4 space-y-3">
-          <div className="text-xs font-semibold">服务端会话硬上限配置（5 项）</div>
+          <div className="space-y-0.5">
+            <div className="text-xs font-semibold">网关托管上下文生命周期限制（5 项）</div>
+            <p className="text-[11px] text-muted-foreground">
+              仅作用于清单声明为 server_session 的槽位（
+              {serverSessionSlots.map((s) => s.slot_name).join('、')}
+              ）；无状态与加密回传槽位不受以下限制
+            </p>
+          </div>
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
             <div className="space-y-1">
               <Label>滑动窗口轮数 (max_history_turns)</Label>
@@ -891,7 +970,11 @@ function PluginPolicyEditor({
             </div>
           </div>
         </div>
-      ) : null}
+      ) : (
+        <div className="rounded-lg border border-border bg-muted/20 px-3.5 py-2.5 text-xs text-muted-foreground">
+          上下文模式由各 LLM 槽位清单声明；当前插件无 server_session 槽位，无需配置服务端会话生命周期限制。
+        </div>
+      )}
 
       <div className="space-y-1.5">
         <div className="flex items-center justify-between">
@@ -942,11 +1025,13 @@ function PluginPolicyEditor({
 
 function SlotBindingEditorCard({
   pluginConfigId,
+  pluginSettings,
   binding,
   availableAliases,
   onSaved,
 }: {
   pluginConfigId: number;
+  pluginSettings: Record<string, unknown> | null;
   binding: PluginBindingItem;
   availableAliases: string[];
   onSaved: () => void;
@@ -1030,6 +1115,8 @@ function SlotBindingEditorCard({
   };
 
   const datalistId = `alias-options-${binding.id}`;
+  const contextBadge = resolveSlotContextBadge(binding);
+  const thinkingBadge = resolveSlotThinkingBadge(binding, pluginSettings);
 
   return (
     <Card>
@@ -1044,13 +1131,10 @@ function SlotBindingEditorCard({
                   supportsImage={binding.supports_image}
                   supportsAudio={binding.supports_audio}
                 />
-                {binding.context_mode === 'encrypted_client' ? (
-                  <Badge variant="secondary">
-                    加密回传{binding.anti_rollback ? ' · 防回滚' : ''}
-                  </Badge>
-                ) : binding.context_mode === 'server_session' ? (
-                  <Badge variant="outline">槽位服务端会话</Badge>
-                ) : null}
+                <Badge variant={contextBadge.variant} title={contextBadge.title}>
+                  {contextBadge.label}
+                </Badge>
+                <Badge variant={thinkingBadge.variant}>{thinkingBadge.label}</Badge>
                 {!binding.declared_in_manifest ? (
                   <Badge variant="warning">旧清单遗留槽位</Badge>
                 ) : null}

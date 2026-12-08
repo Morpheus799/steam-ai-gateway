@@ -1,5 +1,4 @@
 export type ProviderProtocol = 'openai' | 'anthropic' | 'gemini';
-export type ContextMode = 'none' | 'server_session';
 export type BanType = 'temporary' | 'permanent';
 export type Granularity = 'hour' | 'day';
 export type GroupByField = 'app_id' | 'steam_id' | 'plugin_name' | 'slot_name' | 'model_alias';
@@ -164,6 +163,16 @@ export interface PluginBindingItem {
   supports_stream: boolean;
   supports_image: boolean;
   supports_audio: boolean;
+  default_reasoning_effort:
+    | 'none'
+    | 'minimal'
+    | 'low'
+    | 'medium'
+    | 'high'
+    | 'xhigh'
+    | 'max'
+    | 'auto'
+    | null;
   context_mode: 'none' | 'server_session' | 'encrypted_client';
   anti_rollback: boolean;
   max_context_bytes: number | null;
@@ -184,7 +193,6 @@ export interface PluginConfigItem {
   max_input_chars: number;
   max_llm_calls_per_request: number;
   plugin_settings: Record<string, unknown> | null;
-  context_mode: ContextMode;
   max_history_turns: number;
   max_total_turns: number;
   session_idle_ttl_seconds: number;
@@ -246,7 +254,6 @@ export interface PluginConfigUpdatePayload {
   is_active?: boolean;
   max_input_chars?: number;
   max_llm_calls_per_request?: number;
-  context_mode?: ContextMode;
   max_history_turns?: number;
   max_total_turns?: number;
   session_idle_ttl_seconds?: number;

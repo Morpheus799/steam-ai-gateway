@@ -35,7 +35,7 @@ plugins/_<name>_src/
 - Declare `manifest = PluginManifest(...)` with:
   - `name`: lowercase `snake_case`, unique across `plugins/`.
   - `allowed_app_ids`: non-empty tuple of allowed Steam AppIDs (for example `(480,)`).
-  - `llm_slots`: tuple of `LLMSlotSpec` separating distinct roles (for example fast turn decision vs long review/summary) with explicit `default_temperature`, `default_max_tokens`, `supports_stream`, `supports_image`, `supports_audio`, and optional slot-level context settings (`context_mode="none" | "server_session" | "encrypted_client"`, `anti_rollback=False`, `max_context_bytes=None`, `max_history_turns=None`).
+  - `llm_slots`: tuple of `LLMSlotSpec` separating distinct roles (for example fast turn decision vs long review/summary) with explicit `default_temperature`, `default_max_tokens`, `supports_stream`, `supports_image`, `supports_audio`, `default_reasoning_effort` (`None | "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "auto"`), and optional slot-level context settings (`context_mode="none" | "server_session" | "encrypted_client"`, `anti_rollback=False`, `max_context_bytes=None`, `max_history_turns=None`).
   - `supports_stream`: set `False` unless `handle_stream` is implemented.
 - Expose `def create_plugin() -> <PluginClass>:` at module level in `main.py`.
 
@@ -62,7 +62,7 @@ plugins/_<name>_src/
 - **Multi-turn context modes (server-side or encrypted client-side)**:
   - Declare `context_mode` on `LLMSlotSpec` (`"none"`, `"server_session"`, or `"encrypted_client"`) and access the slot-scoped store via `store = ctx.slot_session("<slot>")` (reusing `get_history`, `append_turn`, `replace_history`, `clear`).
   - With `context_mode="encrypted_client"`: the gateway strips top-level `_contexts` from the client payload before plugin validation, decrypts and verifies AES-256-GCM AEAD + optional DB `anti_rollback` hash on read, and attaches updated sealed blobs in non-streaming response `_contexts` or SSE `event: done` `contexts`. No idle TTL, max lifetime, max total turns, or concurrent session limit applies; `max_context_bytes` and `max_history_turns` (defaulting to global settings) still bound token cost and payload size.
-  - With `context_mode="server_session"` (either slot-declared or legacy plugin-level): `store` persists turns in Redis. With `"none"`, `store` is a `NullSessionStore` no-op.
+  - With `context_mode="server_session"`: `store` persists turns in Redis (lifecycle limits come from the plugin's admin policy; clients create/delete sessions via `/api/game/<plugin>/sessions` with optional `?slot=<slot>` when multiple `server_session` slots exist). With `"none"`, `store` is a `NullSessionStore` no-op.
 
 ## Step 5: Package, Test, and Verify
 

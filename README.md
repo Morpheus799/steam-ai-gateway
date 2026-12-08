@@ -79,7 +79,7 @@ steam-ai-gateway/
 | `GET /healthz` | 无 | 存活探针 |
 | `POST /api/auth/steam`、`GET /api/auth/me` | 无 / 玩家 JWT | Steam 票据换取玩家 JWT 与身份查询 |
 | `POST /api/game/{plugin_name}` | 玩家 JWT | 调用游戏插件（JSON 或 `multipart/form-data`，`stream=true` 时返回 SSE） |
-| `POST /api/game/{plugin_name}/sessions`、`DELETE .../sessions/{session_id}` | 玩家 JWT | 服务端会话创建与释放（需启用 `server_session`） |
+| `POST /api/game/{plugin_name}/sessions`、`DELETE .../sessions/{session_id}` | 玩家 JWT | 服务端会话创建与释放（作用于声明 `server_session` 的槽位，多槽位时通过 `?slot=<slot>` 指定） |
 | `POST /api/admin/auth/login`、`GET /api/admin/auth/me` | 无 / 管理员 JWT | 管理员登录与身份校验 |
 | `/api/admin/*` | 管理员 JWT | 统计看板、渠道管理与探测、插件重扫与图标、玩家与封禁、日志查询 |
 

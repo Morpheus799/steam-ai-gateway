@@ -201,7 +201,7 @@ export function ChannelsPage() {
       });
     },
     onSuccess: () => {
-      toast.success(editing ? '渠道配置已更新并触发路由热刷新' : '渠道已创建并加入路由池');
+      toast.success(editing ? '渠道配置已更新' : '渠道已创建并加入路由池');
       setDrawerOpen(false);
       queryClient.invalidateQueries({ queryKey: ['channels'] });
       queryClient.invalidateQueries({ queryKey: ['plugins'] });
@@ -452,7 +452,7 @@ export function ChannelsPage() {
           <DialogHeader>
             <DialogTitle>{editing ? `编辑渠道：${editing.name}` : '新增上游模型渠道'}</DialogTitle>
             <DialogDescription>
-              保存后后端将自动执行 LLMRouterService 热刷新；编辑时 API Key 留空则保留原密钥不变。
+              保存后后端将自动执行热刷新；编辑时 API Key 留空则保留原密钥不变。
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">

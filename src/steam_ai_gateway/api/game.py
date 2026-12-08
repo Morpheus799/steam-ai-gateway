@@ -281,11 +281,13 @@ async def create_game_session(
     request: Request,
     current_player: CurrentPlayer,
     session: DbSession,
+    slot: str | None = None,
 ) -> SessionCreateResponse:
     service = _build_gateway_service(request, session)
     session_id, idle_ttl = await service.create_session(
         plugin_name=plugin_name,
         player_claims=current_player,
+        slot=slot,
     )
     return SessionCreateResponse(session_id=session_id, idle_ttl_seconds=idle_ttl)
 
@@ -297,11 +299,13 @@ async def delete_game_session(
     request: Request,
     current_player: CurrentPlayer,
     session: DbSession,
+    slot: str | None = None,
 ) -> SessionDeleteResponse:
     service = _build_gateway_service(request, session)
     deleted = await service.delete_session(
         plugin_name=plugin_name,
         session_id=session_id,
         player_claims=current_player,
+        slot=slot,
     )
     return SessionDeleteResponse(session_id=session_id, deleted=deleted)

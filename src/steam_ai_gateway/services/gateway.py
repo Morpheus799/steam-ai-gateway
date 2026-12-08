@@ -524,6 +524,16 @@ class ScopedLLMClient:
             message="Failed to negotiate compatible LLM parameters",
         )
 
+    def _resolve_reasoning_effort(
+        self,
+        slot: str,
+        explicit: ReasoningEffort | None,
+    ) -> ReasoningEffort | None:
+        if explicit is not None:
+            return explicit
+        slot_spec = next((s for s in self._manifest.llm_slots if s.slot == slot), None)
+        return slot_spec.default_reasoning_effort if slot_spec is not None else None
+
     async def complete(
         self,
         slot: str,
@@ -539,10 +549,11 @@ class ScopedLLMClient:
         reset_param_cache: bool = False,
         **llm_kwargs: Any,
     ) -> LLMResult:
+        effective_reasoning = self._resolve_reasoning_effort(slot, reasoning_effort)
         merged_extra_body = self._merge_settings_extra_body(slot, extra_body)
         router_extras = self._validate_passthrough_params(
             response_format=response_format,
-            reasoning_effort=reasoning_effort,
+            reasoning_effort=effective_reasoning,
             extra_body=merged_extra_body,
             extra_headers=extra_headers,
             llm_kwargs=llm_kwargs,
@@ -566,7 +577,7 @@ class ScopedLLMClient:
                         messages=messages,
                         effective_schema=effective_schema,
                         response_format=response_format,
-                        reasoning_effort=reasoning_effort,
+                        reasoning_effort=effective_reasoning,
                         router_extras=router_extras,
                         reset_param_cache=reset_param_cache,
                     )
@@ -636,10 +647,11 @@ class ScopedLLMClient:
         extra_headers: dict[str, str] | None = None,
         **llm_kwargs: Any,
     ) -> AsyncGenerator[str]:
+        effective_reasoning = self._resolve_reasoning_effort(slot, reasoning_effort)
         merged_extra_body = self._merge_settings_extra_body(slot, extra_body)
         router_extras = self._validate_passthrough_params(
             response_format=response_format,
-            reasoning_effort=reasoning_effort,
+            reasoning_effort=effective_reasoning,
             extra_body=merged_extra_body,
             extra_headers=extra_headers,
             llm_kwargs=llm_kwargs,
@@ -833,19 +845,14 @@ class GatewayService:
         config: PluginConfig,
         incoming_contexts: dict[str, str | None],
     ) -> tuple[SessionStoreProtocol, dict[str, SessionStoreProtocol]]:
-        default_store: SessionStoreProtocol = (
-            self._build_redis_session_store(player_claims=player_claims, config=config)
-            if config.context_mode == "server_session"
-            else NullSessionStore()
-        )
         slot_sessions: dict[str, SessionStoreProtocol] = {}
         encrypted_slot_names: set[str] = set()
-        encrypted_stores: list[EncryptedSessionStore] = []
+        stateful_stores: list[SessionStoreProtocol] = []
 
         for spec in manifest.llm_slots:
             if spec.context_mode == "encrypted_client":
                 encrypted_slot_names.add(spec.slot)
-                store = EncryptedSessionStore(
+                store: SessionStoreProtocol = EncryptedSessionStore(
                     db_session=self._session,
                     settings=self._settings,
                     app_id=player_claims.app_id,
@@ -866,15 +873,17 @@ class GatewayService:
                     ),
                 )
                 slot_sessions[spec.slot] = store
-                encrypted_stores.append(store)
+                stateful_stores.append(store)
             elif spec.context_mode == "server_session":
-                slot_sessions[spec.slot] = self._build_redis_session_store(
+                store = self._build_redis_session_store(
                     player_claims=player_claims,
                     config=config,
                     scope_name=f"{config.plugin_name}:{spec.slot}",
                     max_history_turns=spec.max_history_turns,
                     max_session_bytes=spec.max_context_bytes,
                 )
+                slot_sessions[spec.slot] = store
+                stateful_stores.append(store)
 
         unknown_ctx_slots = [k for k in incoming_contexts if k not in encrypted_slot_names]
         if unknown_ctx_slots:
@@ -887,9 +896,9 @@ class GatewayService:
                 ),
             )
 
-        if config.context_mode == "none" and len(encrypted_stores) == 1:
-            default_store = encrypted_stores[0]
-
+        default_store: SessionStoreProtocol = (
+            stateful_stores[0] if len(stateful_stores) == 1 else NullSessionStore()
+        )
         return default_store, slot_sessions
 
     @staticmethod
@@ -907,7 +916,6 @@ class GatewayService:
         *,
         plugin_name: str,
         player_claims: PlayerClaims,
-        require_server_session: bool = False,
     ) -> tuple[GamePlugin, PluginConfig, Player]:
         plugin = self._plugin_registry.get(plugin_name)
         if player_claims.app_id not in plugin.manifest.allowed_app_ids:
@@ -919,19 +927,6 @@ class GatewayService:
         )
         if config is None or not config.is_active:
             raise ForbiddenError("Plugin is not enabled for this app")
-        has_slot_server_session = any(
-            spec.context_mode == "server_session" for spec in plugin.manifest.llm_slots
-        )
-        if (
-            require_server_session
-            and config.context_mode != "server_session"
-            and not has_slot_server_session
-        ):
-            raise GatewayError(
-                status_code=400,
-                code="SESSION_NOT_ENABLED",
-                message="Server session mode is not enabled for this plugin",
-            )
 
         player = await self._player_repo.get_by_app_and_steam(
             app_id=player_claims.app_id,
@@ -1070,15 +1065,50 @@ class GatewayService:
         *,
         plugin_name: str,
         player_claims: PlayerClaims,
+        slot: str | None = None,
     ) -> tuple[PluginConfig, RedisSessionStore]:
-        _, config, _ = await self._load_active_plugin_and_player(
+        plugin, config, _ = await self._load_active_plugin_and_player(
             plugin_name=plugin_name,
             player_claims=player_claims,
-            require_server_session=True,
         )
+        server_slots = [
+            spec for spec in plugin.manifest.llm_slots if spec.context_mode == "server_session"
+        ]
+        if not server_slots:
+            raise GatewayError(
+                status_code=400,
+                code="SESSION_NOT_ENABLED",
+                message="Plugin does not declare any server_session LLM slot",
+            )
+        if slot is not None:
+            cleaned_slot = slot.strip()
+            target_spec = next((s for s in server_slots if s.slot == cleaned_slot), None)
+            if target_spec is None:
+                raise GatewayError(
+                    status_code=400,
+                    code="SESSION_NOT_ENABLED",
+                    message=(
+                        f"LLM slot '{cleaned_slot}' does not declare server_session context mode"
+                    ),
+                )
+        elif len(server_slots) == 1:
+            target_spec = server_slots[0]
+        else:
+            raise GatewayError(
+                status_code=422,
+                code="VALIDATION_ERROR",
+                message=(
+                    "Query parameter 'slot' is required when plugin declares "
+                    "multiple server_session slots"
+                ),
+            )
+
         return config, self._build_redis_session_store(
             player_claims=player_claims,
             config=config,
+            scope_name=f"{config.plugin_name}:{target_spec.slot}",
+            max_history_turns=target_spec.max_history_turns,
+            max_session_bytes=target_spec.max_context_bytes,
         )
 
     async def create_session(
@@ -1086,10 +1116,12 @@ class GatewayService:
         *,
         plugin_name: str,
         player_claims: PlayerClaims,
+        slot: str | None = None,
     ) -> tuple[str, int]:
         config, store = await self._require_server_session_store(
             plugin_name=plugin_name,
             player_claims=player_claims,
+            slot=slot,
         )
         session_id = await store.create_session()
         return session_id, config.session_idle_ttl_seconds
@@ -1100,9 +1132,11 @@ class GatewayService:
         plugin_name: str,
         session_id: str,
         player_claims: PlayerClaims,
+        slot: str | None = None,
     ) -> bool:
         _, store = await self._require_server_session_store(
             plugin_name=plugin_name,
             player_claims=player_claims,
+            slot=slot,
         )
         return await store.delete_session(session_id)

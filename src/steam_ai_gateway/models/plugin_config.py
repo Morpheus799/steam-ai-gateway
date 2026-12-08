@@ -31,7 +31,6 @@ class PluginConfig(TimestampMixin, Base):
     max_input_chars: Mapped[int] = mapped_column(Integer, default=1024, nullable=False)
     max_llm_calls_per_request: Mapped[int] = mapped_column(Integer, default=3, nullable=False)
     plugin_settings: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
-    context_mode: Mapped[str] = mapped_column(String(32), default="none", nullable=False)
     max_history_turns: Mapped[int] = mapped_column(Integer, default=10, nullable=False)
     max_total_turns: Mapped[int] = mapped_column(Integer, default=50, nullable=False)
     session_idle_ttl_seconds: Mapped[int] = mapped_column(Integer, default=3600, nullable=False)

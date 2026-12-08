@@ -7,7 +7,6 @@ from pydantic import BaseModel, ConfigDict, Field
 from steam_ai_gateway.schemas.common import StrictRequestModel
 
 ProviderProtocolLiteral = Literal["openai", "anthropic", "gemini"]
-ContextModeLiteral = Literal["none", "server_session"]
 BanTypeLiteral = Literal["temporary", "permanent"]
 PlayerSortField = Literal["created_at", "last_login_at", "total_cost_usd", "total_requests"]
 
@@ -197,6 +196,9 @@ class PluginBindingItemResponse(BaseModel):
     supports_stream: bool
     supports_image: bool
     supports_audio: bool
+    default_reasoning_effort: (
+        Literal["none", "minimal", "low", "medium", "high", "xhigh", "max", "auto"] | None
+    ) = None
     context_mode: Literal["none", "server_session", "encrypted_client"] = "none"
     anti_rollback: bool = False
     max_context_bytes: int | None = None
@@ -217,7 +219,6 @@ class PluginConfigItemResponse(BaseModel):
     max_input_chars: int
     max_llm_calls_per_request: int
     plugin_settings: dict[str, Any] | None
-    context_mode: str
     max_history_turns: int
     max_total_turns: int
     session_idle_ttl_seconds: int
@@ -260,7 +261,6 @@ class PluginConfigUpdateRequest(StrictRequestModel):
     is_active: bool | None = None
     max_input_chars: int | None = Field(default=None, ge=1)
     max_llm_calls_per_request: int | None = Field(default=None, ge=1)
-    context_mode: ContextModeLiteral | None = None
     max_history_turns: int | None = Field(default=None, ge=1)
     max_total_turns: int | None = Field(default=None, ge=1)
     session_idle_ttl_seconds: int | None = Field(default=None, ge=60)

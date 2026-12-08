@@ -65,6 +65,7 @@ class SampleNpcPlugin:
                 supports_stream=True,
                 supports_image=True,
                 supports_audio=True,
+                context_mode="server_session",
             ),
             LLMSlotSpec(
                 slot="summarize",
@@ -133,7 +134,8 @@ class SampleNpcPlugin:
 
     async def handle(self, payload: dict[str, Any], ctx: PluginContext) -> dict[str, Any]:
         req = SampleNpcPayload.model_validate(payload)
-        history = await ctx.session_store.get_history(req.session_id) if req.session_id else []
+        chat_session = ctx.slot_session("chat")
+        history = await chat_session.get_history(req.session_id) if req.session_id else []
         messages, player_text = self._build_chat_messages(req, history, ctx)
 
         chat_result = await ctx.llm.complete(
@@ -144,7 +146,7 @@ class SampleNpcPlugin:
 
         if req.session_id:
             session_user_text = self._session_user_summary(req)
-            await ctx.session_store.append_turn(
+            await chat_session.append_turn(
                 session_id=req.session_id,
                 user_text=session_user_text,
                 assistant_text=chat_result.content,
@@ -167,7 +169,8 @@ class SampleNpcPlugin:
         self, payload: dict[str, Any], ctx: PluginContext
     ) -> AsyncGenerator[dict[str, Any]]:
         req = SampleNpcPayload.model_validate(payload)
-        history = await ctx.session_store.get_history(req.session_id) if req.session_id else []
+        chat_session = ctx.slot_session("chat")
+        history = await chat_session.get_history(req.session_id) if req.session_id else []
         messages, player_text = self._build_chat_messages(req, history, ctx)
 
         chunks: list[str] = []
@@ -180,7 +183,7 @@ class SampleNpcPlugin:
             yield {"delta": delta}
 
         if req.session_id:
-            await ctx.session_store.append_turn(
+            await chat_session.append_turn(
                 session_id=req.session_id,
                 user_text=self._session_user_summary(req),
                 assistant_text="".join(chunks),
@@ -204,7 +207,7 @@ class SampleNpcPlugin:
             slot="summarize",
             messages=summary_messages,
         )
-        await ctx.session_store.replace_history(
+        await ctx.slot_session("chat").replace_history(
             session_id=session_id,
             messages=[
                 ChatMessage(

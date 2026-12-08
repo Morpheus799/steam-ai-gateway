@@ -8,7 +8,6 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input, Label } from '@/components/ui/input';
 import { useAuth } from '@/contexts/AuthContext';
 import { ApiError } from '@/lib/api';
-import { SQLADMIN_BASE_PATH } from '@/lib/runtimeConfig';
 
 export function LoginPage() {
   const { isAuthenticated, isLoading, login } = useAuth();
@@ -59,13 +58,13 @@ export function LoginPage() {
             <Layers className="h-5 w-5" />
           </div>
           <h1 className="text-xl font-semibold tracking-tight">Steam AI Gateway</h1>
-          <p className="text-xs text-muted-foreground">管理员控制台登录（独立 Admin JWT 鉴权）</p>
+          <p className="text-xs text-muted-foreground">管理员控制台登录</p>
         </div>
 
         <Card>
           <CardHeader>
             <CardTitle>管理员登录</CardTitle>
-            <CardDescription>使用环境变量配置的 ADMIN_USERNAME 与 ADMIN_PASSWORD</CardDescription>
+            <CardDescription></CardDescription>
           </CardHeader>
           <CardContent>
             <form onSubmit={handleSubmit} className="space-y-4">
@@ -113,13 +112,6 @@ export function LoginPage() {
             </form>
           </CardContent>
         </Card>
-
-        <div className="text-center text-xs text-muted-foreground">
-          需要查看原始数据表？{' '}
-          <a href={`${SQLADMIN_BASE_PATH}/`} className="text-primary underline-offset-4 hover:underline">
-            打开 SQLAdmin ({SQLADMIN_BASE_PATH})
-          </a>
-        </div>
       </div>
     </div>
   );
