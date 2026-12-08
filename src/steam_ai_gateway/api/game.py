@@ -191,11 +191,13 @@ async def invoke_game_plugin(
         )
 
     # 先在返回 HTTP 200 流之前完成鉴权、限流、插件准入、封禁与流式支持检查
+    plugin_payload, incoming_contexts = GatewayService.extract_incoming_contexts(payload)
     await service.prepare_stream(
         plugin_name=plugin_name,
         player_claims=current_player,
         request_id=request_id,
         consume_rate_limit=True,
+        incoming_contexts=incoming_contexts,
     )
 
     session_factory = request.app.state.session_factory
@@ -209,10 +211,15 @@ async def invoke_game_plugin(
                     player_claims=current_player,
                     request_id=request_id,
                     consume_rate_limit=False,
+                    incoming_contexts=incoming_contexts,
                 )
-                async for chunk in plugin.handle_stream(payload, ctx):
+                async for chunk in plugin.handle_stream(plugin_payload, ctx):
                     yield _format_sse("delta", chunk)
-                yield _format_sse("done", {"request_id": request_id})
+                context_updates = await stream_service.finalize_contexts(ctx)
+                done_payload: dict[str, Any] = {"request_id": request_id}
+                if context_updates:
+                    done_payload["contexts"] = context_updates
+                yield _format_sse("done", done_payload)
             except asyncio.CancelledError:
                 raise
             except ValidationError as exc:

@@ -135,11 +135,11 @@ class ProviderChannelCreateRequest(StrictRequestModel):
     upstream_model: str = Field(min_length=1, max_length=128)
     api_base: str | None = Field(default=None, max_length=255)
     api_key: str = Field(min_length=1, max_length=255)
-    priority: int = Field(default=0, ge=-1000, le=1000)
-    weight: int = Field(default=1, ge=1, le=10000)
+    priority: int = Field(default=0)
+    weight: int = Field(default=1, ge=1)
     rpm_limit: int | None = Field(default=None, ge=1)
     tpm_limit: int | None = Field(default=None, ge=1)
-    timeout_seconds: float = Field(default=30.0, gt=0, le=600)
+    timeout_seconds: float = Field(default=30.0, gt=0)
     input_price_per_1m_usd: Decimal = Field(default=Decimal("0"), ge=Decimal("0"))
     output_price_per_1m_usd: Decimal = Field(default=Decimal("0"), ge=Decimal("0"))
     is_active: bool = True
@@ -152,11 +152,11 @@ class ProviderChannelUpdateRequest(StrictRequestModel):
     upstream_model: str | None = Field(default=None, min_length=1, max_length=128)
     api_base: str | None = Field(default=None, max_length=255)
     api_key: str | None = Field(default=None, max_length=255)
-    priority: int | None = Field(default=None, ge=-1000, le=1000)
-    weight: int | None = Field(default=None, ge=1, le=10000)
+    priority: int | None = Field(default=None)
+    weight: int | None = Field(default=None, ge=1)
     rpm_limit: int | None = Field(default=None, ge=1)
     tpm_limit: int | None = Field(default=None, ge=1)
-    timeout_seconds: float | None = Field(default=None, gt=0, le=600)
+    timeout_seconds: float | None = Field(default=None, gt=0)
     input_price_per_1m_usd: Decimal | None = Field(default=None, ge=Decimal("0"))
     output_price_per_1m_usd: Decimal | None = Field(default=None, ge=Decimal("0"))
     is_active: bool | None = None
@@ -197,6 +197,10 @@ class PluginBindingItemResponse(BaseModel):
     supports_stream: bool
     supports_image: bool
     supports_audio: bool
+    context_mode: Literal["none", "server_session", "encrypted_client"] = "none"
+    anti_rollback: bool = False
+    max_context_bytes: int | None = None
+    max_history_turns: int | None = None
     declared_in_manifest: bool
     created_at: datetime
     updated_at: datetime
@@ -254,25 +258,25 @@ class PluginListResponse(BaseModel):
 
 class PluginConfigUpdateRequest(StrictRequestModel):
     is_active: bool | None = None
-    max_input_chars: int | None = Field(default=None, ge=1, le=200000)
-    max_llm_calls_per_request: int | None = Field(default=None, ge=1, le=20)
+    max_input_chars: int | None = Field(default=None, ge=1)
+    max_llm_calls_per_request: int | None = Field(default=None, ge=1)
     context_mode: ContextModeLiteral | None = None
-    max_history_turns: int | None = Field(default=None, ge=1, le=500)
-    max_total_turns: int | None = Field(default=None, ge=1, le=5000)
-    session_idle_ttl_seconds: int | None = Field(default=None, ge=60, le=2592000)
-    session_max_lifetime_seconds: int | None = Field(default=None, ge=60, le=31536000)
-    max_concurrent_sessions: int | None = Field(default=None, ge=1, le=100)
+    max_history_turns: int | None = Field(default=None, ge=1)
+    max_total_turns: int | None = Field(default=None, ge=1)
+    session_idle_ttl_seconds: int | None = Field(default=None, ge=60)
+    session_max_lifetime_seconds: int | None = Field(default=None, ge=60)
+    max_concurrent_sessions: int | None = Field(default=None, ge=1)
     plugin_settings: dict[str, Any] | None = None
 
 
 class PluginBindingUpdateRequest(StrictRequestModel):
     model_alias: str | None = Field(default=None, max_length=128)
-    temperature: float | None = Field(default=None, ge=0.0, le=2.0)
-    max_tokens: int | None = Field(default=None, ge=1, le=131072)
+    temperature: float | None = Field(default=None, ge=0.0)
+    max_tokens: int | None = Field(default=None, ge=1)
     response_schema: dict[str, Any] | None = None
     rpm_limit: int | None = Field(default=None, ge=1)
     tpm_limit: int | None = Field(default=None, ge=1)
-    max_input_chars: int | None = Field(default=None, ge=1, le=200000)
+    max_input_chars: int | None = Field(default=None, ge=1)
     risk_config: dict[str, Any] | None = None
     is_active: bool | None = None
 
@@ -335,7 +339,7 @@ class PlayerBanCreateRequest(StrictRequestModel):
     app_id: int = Field(ge=1)
     steam_id: str = Field(min_length=1, max_length=32)
     ban_type: BanTypeLiteral = "temporary"
-    duration_seconds: int | None = Field(default=None, ge=60, le=315360000)
+    duration_seconds: int | None = Field(default=None, ge=60)
     reason: str = Field(min_length=1, max_length=500)
 
 
@@ -429,6 +433,8 @@ class EditableSystemSettings(BaseModel):
     admin_login_fail_window_seconds: int
     admin_login_lockout_seconds: int
     auth_ip_rpm_limit: int
+    default_max_context_bytes: int
+    default_max_context_history_turns: int
 
 
 class AdminAccountStatus(BaseModel):
@@ -464,22 +470,24 @@ class SystemSettingsUpdateRequest(StrictRequestModel):
     steam_api_base_url: str | None = Field(default=None, min_length=1, max_length=255)
     steam_web_api_key: str | None = Field(default=None, max_length=255)
     clear_steam_web_api_key: bool = False
-    steam_api_timeout_seconds: float | None = Field(default=None, gt=0, le=120)
+    steam_api_timeout_seconds: float | None = Field(default=None, gt=0)
     jwt_expire_seconds: int | None = Field(default=None, ge=60, le=86400)
     admin_jwt_expire_seconds: int | None = Field(default=None, ge=60, le=86400)
-    rate_limit_rpm_default: int | None = Field(default=None, ge=1, le=100000)
-    rate_limit_tpm_default: int | None = Field(default=None, ge=100, le=100000000)
-    cooldown_strike_threshold: int | None = Field(default=None, ge=1, le=1000)
-    cooldown_duration_seconds: int | None = Field(default=None, ge=10, le=86400)
+    rate_limit_rpm_default: int | None = Field(default=None, ge=1)
+    rate_limit_tpm_default: int | None = Field(default=None, ge=100)
+    cooldown_strike_threshold: int | None = Field(default=None, ge=1)
+    cooldown_duration_seconds: int | None = Field(default=None, ge=10)
     audit_sample_rate: float | None = Field(default=None, ge=0.0, le=1.0)
-    max_images_per_request: int | None = Field(default=None, ge=1, le=16)
-    max_image_bytes: int | None = Field(default=None, ge=1024, le=52428800)
-    max_audios_per_request: int | None = Field(default=None, ge=1, le=8)
-    max_audio_bytes: int | None = Field(default=None, ge=1024, le=52428800)
+    max_images_per_request: int | None = Field(default=None, ge=1)
+    max_image_bytes: int | None = Field(default=None, ge=1024)
+    max_audios_per_request: int | None = Field(default=None, ge=1)
+    max_audio_bytes: int | None = Field(default=None, ge=1024)
     admin_login_max_failures: int | None = Field(default=None, ge=1, le=100)
     admin_login_fail_window_seconds: int | None = Field(default=None, ge=30, le=86400)
     admin_login_lockout_seconds: int | None = Field(default=None, ge=30, le=86400)
     auth_ip_rpm_limit: int | None = Field(default=None, ge=1, le=10000)
+    default_max_context_bytes: int | None = Field(default=None, ge=1024)
+    default_max_context_history_turns: int | None = Field(default=None, ge=1)
 
 
 class LockedIpItemResponse(BaseModel):

@@ -12,6 +12,7 @@ _RESERVED_TOP_SEGMENTS = frozenset({"api", "healthz"})
 DEFAULT_DEV_JWT_SECRET = "dev-only-change-me-at-least-32-bytes-key"
 DEFAULT_DEV_ADMIN_PASSWORD = "dev-admin-change-me"
 DEFAULT_DEV_ADMIN_SESSION_SECRET = "dev-admin-session-secret-change-me-32b"
+DEFAULT_DEV_CONTEXT_ENCRYPTION_KEY = "dev-only-context-encryption-key-change-me-32b"
 
 
 class Settings(BaseSettings):
@@ -27,6 +28,9 @@ class Settings(BaseSettings):
     jwt_secret_key: SecretStr = SecretStr(DEFAULT_DEV_JWT_SECRET)
     jwt_algorithm: Literal["HS256"] = "HS256"
     jwt_expire_seconds: int = Field(default=1800, ge=60, le=86400)
+    context_encryption_keys: Annotated[list[str], NoDecode] = Field(default_factory=list)
+    default_max_context_bytes: int = Field(default=65_536, ge=1024)
+    default_max_context_history_turns: int = Field(default=20, ge=1)
     steam_api_base_url: str = "https://partner.steam-api.com"
     steam_web_api_key: SecretStr = SecretStr("")
     steam_api_timeout_seconds: float = Field(default=5.0, gt=0)
@@ -44,9 +48,9 @@ class Settings(BaseSettings):
     cooldown_strike_threshold: int = Field(default=5, ge=1)
     cooldown_duration_seconds: int = Field(default=300, ge=10)
     audit_sample_rate: float = Field(default=0.0, ge=0.0, le=1.0)
-    max_images_per_request: int = Field(default=4, ge=1, le=16)
+    max_images_per_request: int = Field(default=4, ge=1)
     max_image_bytes: int = Field(default=4 * 1024 * 1024, ge=1024)
-    max_audios_per_request: int = Field(default=2, ge=1, le=8)
+    max_audios_per_request: int = Field(default=2, ge=1)
     max_audio_bytes: int = Field(default=8 * 1024 * 1024, ge=1024)
     admin_username: str = "admin"
     admin_password: SecretStr = SecretStr(DEFAULT_DEV_ADMIN_PASSWORD)
@@ -59,9 +63,9 @@ class Settings(BaseSettings):
     admin_login_lockout_seconds: int = Field(default=900, ge=30, le=86400)
     auth_ip_rpm_limit: int = Field(default=60, ge=1, le=10000)
 
-    @field_validator("auth_mock_allowed_steam_ids", mode="before")
+    @field_validator("auth_mock_allowed_steam_ids", "context_encryption_keys", mode="before")
     @classmethod
-    def normalize_auth_mock_allowed_steam_ids(cls, value: Any) -> list[str]:
+    def normalize_string_list_env(cls, value: Any) -> list[str]:
         if value is None:
             return []
         if isinstance(value, str):
@@ -71,14 +75,14 @@ class Settings(BaseSettings):
             if raw.startswith("["):
                 parsed = json.loads(raw)
                 if not isinstance(parsed, list):
-                    raise ValueError("auth_mock_allowed_steam_ids must be a list of strings")
+                    raise ValueError("Expected a JSON list of strings")
                 items = [str(item).strip() for item in parsed]
             else:
                 items = [part.strip() for part in raw.split(",")]
             return [item for item in items if item]
         if isinstance(value, (list, tuple, set)):
             return [str(item).strip() for item in value if str(item).strip()]
-        raise ValueError("auth_mock_allowed_steam_ids must be a comma-separated string or list")
+        raise ValueError("Expected a comma-separated string or list of strings")
 
     @field_validator("outbound_proxy", mode="before")
     @classmethod
@@ -160,6 +164,13 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "Admin session secret must be changed from the default in production."
                 )
+            for entry in self.context_encryption_keys:
+                secret = entry.split(":", 1)[1].strip() if ":" in entry else entry.strip()
+                if len(secret.encode("utf-8")) < 32 or secret == DEFAULT_DEV_CONTEXT_ENCRYPTION_KEY:
+                    raise ValueError(
+                        "Each context_encryption_keys secret must be at least 32 bytes "
+                        "and changed from the default in production."
+                    )
         return self
 
 

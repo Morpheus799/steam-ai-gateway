@@ -7,7 +7,10 @@
 - `PluginManifest(name, display_name, version, author, description, allowed_app_ids, llm_slots, supports_stream=True)`
   - `allowed_app_ids: tuple[int, ...]` (must be non-empty)
   - `llm_slots: tuple[LLMSlotSpec, ...]` (must be non-empty, unique `slot` names)
-- `LLMSlotSpec(slot, description, default_temperature=0.7, default_max_tokens=512, supports_stream=False, supports_image=False, supports_audio=False)`
+- `LLMSlotSpec(slot, description, default_temperature=0.7, default_max_tokens=512, supports_stream=False, supports_image=False, supports_audio=False, context_mode="none", anti_rollback=False, max_context_bytes=None, max_history_turns=None)`
+  - `context_mode: Literal["none", "server_session", "encrypted_client"] = "none"`
+  - `anti_rollback: bool = False` (only for `encrypted_client`; persists `last_hash` + `prev_hash` per `(app_id, steam_id, plugin_name, slot, session_id)` in DB)
+  - `max_context_bytes: int | None = None` / `max_history_turns: int | None = None` (falls back to `settings.default_max_context_bytes` and `settings.default_max_context_history_turns`)
 - `BaseGamePlugin`: inherit when `supports_stream=False` to get default `handle_stream` raising `GatewayError(400, "STREAM_NOT_SUPPORTED", ...)`.
 
 ### Messages and Multimodal Parts
@@ -29,7 +32,8 @@
 | `max_input_chars` | `int` | Plugin-level input length cap |
 | `plugin_settings` | `dict[str, Any]` | Admin-configured JSON settings for this `(app_id, plugin_name)` |
 | `slot_configs` | `dict[str, dict[str, Any]]` | Per-slot `risk_config` maps from active `PluginLLMBinding` rows |
-| `session_store` | `SessionStoreProtocol` | Redis session store (`server_session`) or `NullSessionStore` (`none`) |
+| `session_store` | `SessionStoreProtocol` | Default store (legacy plugin-level Redis store, single `encrypted_client` slot store, or `NullSessionStore`) |
+| `slot_sessions` / `slot_session(slot)` | `dict[str, SessionStoreProtocol]` | Slot-scoped context store (`EncryptedSessionStore` / slot `RedisSessionStore` / fallback to `session_store`) |
 | `llm` | `LLMClientProtocol` | Scoped LLM handle enforcing slot ACL, quota, RPM/TPM, multimodal limits, usage billing |
 | `plugin_dir` | `Path \| None` | Extracted directory (`.zip`) or parent directory (`.py`) |
 
@@ -102,8 +106,10 @@ Forbidden passthrough keys (rejected with HTTP `400 INVALID_LLM_PARAMETER`):
 - **Steam auth**: `POST /api/auth/steam` with `{"app_id": 480, "ticket": "...", "plugin_name": "<name>"}` -> `{"access_token": "...", "token_type": "bearer", "expires_in": ...}`.
 - **Invoke plugin**: `POST /api/game/<plugin_name>` with `Authorization: Bearer <token>`:
   - Accepts `application/json` or `multipart/form-data` (`payload` JSON field + `images`/`audios` file uploads).
-  - When `payload["stream"]` is `False` (default): returns the JSON dict from `plugin.handle(payload, ctx)`.
-  - When `payload["stream"]` is `True`: returns `text/event-stream` with `event: delta` (each yielded dict from `handle_stream`), `event: done` (`{"request_id": ...}`), or `event: error` (`{"code", "message", "request_id"}`).
+  - For slots declaring `context_mode="encrypted_client"`: clients send `"_contexts": {"<slot>": "<v1.kid.blob>"}` at top level (stripped before plugin schema validation).
+  - When `payload["stream"]` is `False` (default): returns the JSON dict from `plugin.handle(payload, ctx)`, merged with `"_contexts": {"<slot>": "<new_blob_or_null>"}` whenever any encrypted slot was mutated or cleared.
+  - When `payload["stream"]` is `True`: returns `text/event-stream` with `event: delta` (each yielded dict from `handle_stream`), `event: done` (`{"request_id": ..., "contexts": {...}}` when encrypted slots changed), or `event: error` (`{"code", "message", "request_id"}`).
+  - Context-specific error codes: `400 INVALID_CONTEXT_TOKEN` (tampered/wrong scope/unknown key), `409 CONTEXT_ROLLBACK_DETECTED` (`anti_rollback=True` hash mismatch), `422 CONTEXT_TOO_LARGE` (exceeds `max_context_bytes`).
 - **Sessions** (requires `context_mode="server_session"`):
   - `POST /api/game/<plugin_name>/sessions` -> `201 {"session_id", "idle_ttl_seconds"}`
   - `DELETE /api/game/<plugin_name>/sessions/<session_id>` -> `200 {"session_id", "deleted"}`

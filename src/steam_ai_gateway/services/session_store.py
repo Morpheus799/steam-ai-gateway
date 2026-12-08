@@ -29,6 +29,7 @@ class RedisSessionStore:
         idle_ttl_seconds: int,
         max_lifetime_seconds: int,
         max_concurrent_sessions: int,
+        max_session_bytes: int = MAX_SESSION_BYTES,
     ) -> None:
         self._redis = redis_client
         self._app_id = app_id
@@ -39,6 +40,7 @@ class RedisSessionStore:
         self._idle_ttl_seconds = idle_ttl_seconds
         self._max_lifetime_seconds = max_lifetime_seconds
         self._max_concurrent_sessions = max_concurrent_sessions
+        self._max_session_bytes = max(1024, max_session_bytes)
 
     def _session_key(self, session_id: str) -> str:
         return f"gw:sess:{self._app_id}:{self._steam_id}:{self._plugin_name}:{session_id}"
@@ -90,12 +92,12 @@ class RedisSessionStore:
             data["messages"] = messages
 
         encoded = json.dumps(data, ensure_ascii=False)
-        while len(encoded.encode("utf-8")) > MAX_SESSION_BYTES and len(messages) > 1:
+        while len(encoded.encode("utf-8")) > self._max_session_bytes and len(messages) > 1:
             messages = messages[1:]
             data["messages"] = messages
             encoded = json.dumps(data, ensure_ascii=False)
 
-        if len(encoded.encode("utf-8")) > MAX_SESSION_BYTES:
+        if len(encoded.encode("utf-8")) > self._max_session_bytes:
             raise GatewayError(
                 status_code=422,
                 code="SESSION_TOO_LARGE",

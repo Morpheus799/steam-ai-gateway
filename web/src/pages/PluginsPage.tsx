@@ -824,7 +824,6 @@ function PluginPolicyEditor({
           <Input
             type="number"
             min={1}
-            max={20}
             value={maxCalls}
             onChange={(e) => setMaxCalls(e.target.value)}
           />
@@ -1045,6 +1044,13 @@ function SlotBindingEditorCard({
                   supportsImage={binding.supports_image}
                   supportsAudio={binding.supports_audio}
                 />
+                {binding.context_mode === 'encrypted_client' ? (
+                  <Badge variant="secondary">
+                    加密回传{binding.anti_rollback ? ' · 防回滚' : ''}
+                  </Badge>
+                ) : binding.context_mode === 'server_session' ? (
+                  <Badge variant="outline">槽位服务端会话</Badge>
+                ) : null}
                 {!binding.declared_in_manifest ? (
                   <Badge variant="warning">旧清单遗留槽位</Badge>
                 ) : null}
@@ -1081,7 +1087,6 @@ function SlotBindingEditorCard({
                 type="number"
                 step="0.05"
                 min={0}
-                max={2}
                 value={temperature}
                 onChange={(e) => setTemperature(e.target.value)}
                 className="font-mono-num text-xs"

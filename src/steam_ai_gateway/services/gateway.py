@@ -48,6 +48,7 @@ from steam_ai_gateway.repositories.player import PlayerRepository
 from steam_ai_gateway.repositories.plugin import PluginConfigRepository
 from steam_ai_gateway.repositories.risk import AuditLogRepository
 from steam_ai_gateway.repositories.usage import UsageRepository
+from steam_ai_gateway.services.encrypted_context import EncryptedSessionStore
 from steam_ai_gateway.services.quota import QuotaReservationService, usd_to_micro
 from steam_ai_gateway.services.rate_limit import RateLimitService
 from steam_ai_gateway.services.session_store import RedisSessionStore
@@ -763,33 +764,143 @@ class GatewayService:
         self._audit_repo = AuditLogRepository(session)
         self._quota_service = QuotaReservationService(redis_client)
 
+    @staticmethod
+    def extract_incoming_contexts(
+        payload: dict[str, Any],
+    ) -> tuple[dict[str, Any], dict[str, str | None]]:
+        if "_contexts" not in payload:
+            return payload, {}
+        raw_contexts = payload.get("_contexts")
+        cleaned_payload = {k: v for k, v in payload.items() if k != "_contexts"}
+        if raw_contexts is None:
+            return cleaned_payload, {}
+        if not isinstance(raw_contexts, dict):
+            raise GatewayError(
+                status_code=422,
+                code="VALIDATION_ERROR",
+                message="_contexts: Input should be a JSON object",
+            )
+        normalized: dict[str, str | None] = {}
+        for slot_key, blob in raw_contexts.items():
+            if not isinstance(slot_key, str) or not slot_key.strip():
+                raise GatewayError(
+                    status_code=422,
+                    code="VALIDATION_ERROR",
+                    message="_contexts: Slot keys must be non-empty strings",
+                )
+            if blob is not None and not isinstance(blob, str):
+                raise GatewayError(
+                    status_code=422,
+                    code="VALIDATION_ERROR",
+                    message=f"_contexts.{slot_key}: Context value must be a string or null",
+                )
+            normalized[slot_key.strip()] = blob
+        return cleaned_payload, normalized
+
     def _build_redis_session_store(
         self,
         *,
         player_claims: PlayerClaims,
         config: PluginConfig,
+        scope_name: str | None = None,
+        max_history_turns: int | None = None,
+        max_session_bytes: int | None = None,
     ) -> RedisSessionStore:
         return RedisSessionStore(
             redis_client=self._redis,
             app_id=player_claims.app_id,
             steam_id=player_claims.steam_id,
-            plugin_name=config.plugin_name,
-            max_history_turns=config.max_history_turns,
+            plugin_name=scope_name or config.plugin_name,
+            max_history_turns=(
+                max_history_turns if max_history_turns is not None else config.max_history_turns
+            ),
             max_total_turns=config.max_total_turns,
             idle_ttl_seconds=config.session_idle_ttl_seconds,
             max_lifetime_seconds=config.session_max_lifetime_seconds,
             max_concurrent_sessions=config.max_concurrent_sessions,
+            max_session_bytes=(
+                max_session_bytes
+                if max_session_bytes is not None
+                else self._settings.default_max_context_bytes
+            ),
         )
 
-    def _build_session_store(
+    def _build_session_stores(
         self,
         *,
+        manifest: PluginManifest,
         player_claims: PlayerClaims,
         config: PluginConfig,
-    ) -> SessionStoreProtocol:
-        if config.context_mode == "server_session":
-            return self._build_redis_session_store(player_claims=player_claims, config=config)
-        return NullSessionStore()
+        incoming_contexts: dict[str, str | None],
+    ) -> tuple[SessionStoreProtocol, dict[str, SessionStoreProtocol]]:
+        default_store: SessionStoreProtocol = (
+            self._build_redis_session_store(player_claims=player_claims, config=config)
+            if config.context_mode == "server_session"
+            else NullSessionStore()
+        )
+        slot_sessions: dict[str, SessionStoreProtocol] = {}
+        encrypted_slot_names: set[str] = set()
+        encrypted_stores: list[EncryptedSessionStore] = []
+
+        for spec in manifest.llm_slots:
+            if spec.context_mode == "encrypted_client":
+                encrypted_slot_names.add(spec.slot)
+                store = EncryptedSessionStore(
+                    db_session=self._session,
+                    settings=self._settings,
+                    app_id=player_claims.app_id,
+                    steam_id=player_claims.steam_id,
+                    plugin_name=config.plugin_name,
+                    slot_name=spec.slot,
+                    incoming_blob=incoming_contexts.get(spec.slot),
+                    anti_rollback=spec.anti_rollback,
+                    max_context_bytes=(
+                        spec.max_context_bytes
+                        if spec.max_context_bytes is not None
+                        else self._settings.default_max_context_bytes
+                    ),
+                    max_history_turns=(
+                        spec.max_history_turns
+                        if spec.max_history_turns is not None
+                        else self._settings.default_max_context_history_turns
+                    ),
+                )
+                slot_sessions[spec.slot] = store
+                encrypted_stores.append(store)
+            elif spec.context_mode == "server_session":
+                slot_sessions[spec.slot] = self._build_redis_session_store(
+                    player_claims=player_claims,
+                    config=config,
+                    scope_name=f"{config.plugin_name}:{spec.slot}",
+                    max_history_turns=spec.max_history_turns,
+                    max_session_bytes=spec.max_context_bytes,
+                )
+
+        unknown_ctx_slots = [k for k in incoming_contexts if k not in encrypted_slot_names]
+        if unknown_ctx_slots:
+            raise GatewayError(
+                status_code=422,
+                code="VALIDATION_ERROR",
+                message=(
+                    f"_contexts.{unknown_ctx_slots[0]}: "
+                    "Slot does not declare encrypted_client context mode"
+                ),
+            )
+
+        if config.context_mode == "none" and len(encrypted_stores) == 1:
+            default_store = encrypted_stores[0]
+
+        return default_store, slot_sessions
+
+    @staticmethod
+    async def finalize_contexts(ctx: PluginContext) -> dict[str, str | None]:
+        updates: dict[str, str | None] = {}
+        for slot_name, store in ctx.slot_sessions.items():
+            if isinstance(store, EncryptedSessionStore):
+                changed, sealed = await store.finalize()
+                if changed:
+                    updates[slot_name] = sealed
+        return updates
 
     async def _load_active_plugin_and_player(
         self,
@@ -808,7 +919,14 @@ class GatewayService:
         )
         if config is None or not config.is_active:
             raise ForbiddenError("Plugin is not enabled for this app")
-        if require_server_session and config.context_mode != "server_session":
+        has_slot_server_session = any(
+            spec.context_mode == "server_session" for spec in plugin.manifest.llm_slots
+        )
+        if (
+            require_server_session
+            and config.context_mode != "server_session"
+            and not has_slot_server_session
+        ):
             raise GatewayError(
                 status_code=400,
                 code="SESSION_NOT_ENABLED",
@@ -835,6 +953,7 @@ class GatewayService:
         player_claims: PlayerClaims,
         request_id: str,
         consume_rate_limit: bool = True,
+        incoming_contexts: dict[str, str | None] | None = None,
     ) -> tuple[GamePlugin, PluginContext]:
         if consume_rate_limit:
             await self._rate_limiter.check_request_allowed(
@@ -873,6 +992,12 @@ class GatewayService:
             settings=self._settings,
         )
         slot_configs = {slot: dict(b.risk_config or {}) for slot, b in active_bindings.items()}
+        default_store, slot_sessions = self._build_session_stores(
+            manifest=plugin.manifest,
+            player_claims=player_claims,
+            config=config,
+            incoming_contexts=incoming_contexts or {},
+        )
         ctx = PluginContext(
             request_id=request_id,
             app_id=player_claims.app_id,
@@ -880,13 +1005,11 @@ class GatewayService:
             plugin_name=plugin_name,
             max_input_chars=config.max_input_chars,
             plugin_settings=dict(config.plugin_settings or {}),
-            session_store=self._build_session_store(
-                player_claims=player_claims,
-                config=config,
-            ),
+            session_store=default_store,
             llm=scoped_llm,
             slot_configs=slot_configs,
             plugin_dir=self._plugin_registry.get_plugin_dir(plugin_name),
+            slot_sessions=slot_sessions,
         )
         return plugin, ctx
 
@@ -898,19 +1021,25 @@ class GatewayService:
         player_claims: PlayerClaims,
         request_id: str,
     ) -> dict[str, Any]:
+        plugin_payload, incoming_contexts = self.extract_incoming_contexts(payload)
         plugin, ctx = await self._prepare_context(
             plugin_name=plugin_name,
             player_claims=player_claims,
             request_id=request_id,
+            incoming_contexts=incoming_contexts,
         )
         try:
-            return await plugin.handle(payload, ctx)
+            result = await plugin.handle(plugin_payload, ctx)
         except ValidationError as exc:
             raise GatewayError(
                 status_code=422,
                 code="VALIDATION_ERROR",
                 message=_format_validation_error(exc),
             ) from exc
+        context_updates = await self.finalize_contexts(ctx)
+        if context_updates:
+            return {**result, "_contexts": context_updates}
+        return result
 
     async def prepare_stream(
         self,
@@ -919,12 +1048,14 @@ class GatewayService:
         player_claims: PlayerClaims,
         request_id: str,
         consume_rate_limit: bool = True,
+        incoming_contexts: dict[str, str | None] | None = None,
     ) -> tuple[GamePlugin, PluginContext]:
         plugin, ctx = await self._prepare_context(
             plugin_name=plugin_name,
             player_claims=player_claims,
             request_id=request_id,
             consume_rate_limit=consume_rate_limit,
+            incoming_contexts=incoming_contexts,
         )
         if not plugin.manifest.supports_stream:
             raise GatewayError(

@@ -164,6 +164,10 @@ export interface PluginBindingItem {
   supports_stream: boolean;
   supports_image: boolean;
   supports_audio: boolean;
+  context_mode: 'none' | 'server_session' | 'encrypted_client';
+  anti_rollback: boolean;
+  max_context_bytes: number | null;
+  max_history_turns: number | null;
   declared_in_manifest: boolean;
   created_at: string;
   updated_at: string;
@@ -370,6 +374,8 @@ interface EditableSystemSettings {
   admin_login_fail_window_seconds: number;
   admin_login_lockout_seconds: number;
   auth_ip_rpm_limit: number;
+  default_max_context_bytes: number;
+  default_max_context_history_turns: number;
 }
 
 interface AdminAccountStatus {
@@ -421,6 +427,8 @@ export interface SystemSettingsUpdatePayload {
   admin_login_fail_window_seconds?: number;
   admin_login_lockout_seconds?: number;
   auth_ip_rpm_limit?: number;
+  default_max_context_bytes?: number;
+  default_max_context_history_turns?: number;
 }
 
 interface LockedIpItem {

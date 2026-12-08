@@ -53,6 +53,8 @@ const NUMERIC_PARAM_KEYS = [
   'admin_login_fail_window_seconds',
   'admin_login_lockout_seconds',
   'auth_ip_rpm_limit',
+  'default_max_context_bytes',
+  'default_max_context_history_turns',
 ] as const;
 
 type NumericParamKey = (typeof NUMERIC_PARAM_KEYS)[number];
@@ -459,6 +461,29 @@ export function SettingsPage() {
                 className="font-mono-num"
               />
             </div>
+            <div className="space-y-1.5">
+              {renderFieldLabel(
+                `默认上下文最大字节 (${formatMiB(params.default_max_context_bytes)})`,
+                'default_max_context_bytes',
+              )}
+              <Input
+                type="number"
+                min={1024}
+                value={params.default_max_context_bytes}
+                onChange={(e) => setParam('default_max_context_bytes', e.target.value)}
+                className="font-mono-num"
+              />
+            </div>
+            <div className="space-y-1.5">
+              {renderFieldLabel('默认加密上下文最大历史轮数', 'default_max_context_history_turns')}
+              <Input
+                type="number"
+                min={1}
+                value={params.default_max_context_history_turns}
+                onChange={(e) => setParam('default_max_context_history_turns', e.target.value)}
+                className="font-mono-num"
+              />
+            </div>
           </CardContent>
         </Card>
 
@@ -545,7 +570,6 @@ export function SettingsPage() {
                   type="number"
                   step="0.5"
                   min={0.5}
-                  max={120}
                   value={params.steam_api_timeout_seconds}
                   onChange={(e) => setParam('steam_api_timeout_seconds', e.target.value)}
                   className="font-mono-num"
@@ -583,11 +607,10 @@ export function SettingsPage() {
 
             <div className="grid grid-cols-1 gap-4 border-t border-border pt-4 sm:grid-cols-2 lg:grid-cols-4">
               <div className="space-y-1.5">
-                {renderFieldLabel('单次最大图片数 (1-16)', 'max_images_per_request')}
+                {renderFieldLabel('单次最大图片数', 'max_images_per_request')}
                 <Input
                   type="number"
                   min={1}
-                  max={16}
                   value={params.max_images_per_request}
                   onChange={(e) => setParam('max_images_per_request', e.target.value)}
                   className="font-mono-num"
@@ -607,11 +630,10 @@ export function SettingsPage() {
                 />
               </div>
               <div className="space-y-1.5">
-                {renderFieldLabel('单次最大音频数 (1-8)', 'max_audios_per_request')}
+                {renderFieldLabel('单次最大音频数', 'max_audios_per_request')}
                 <Input
                   type="number"
                   min={1}
-                  max={8}
                   value={params.max_audios_per_request}
                   onChange={(e) => setParam('max_audios_per_request', e.target.value)}
                   className="font-mono-num"

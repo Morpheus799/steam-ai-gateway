@@ -11,6 +11,7 @@ AudioFormat = Literal["wav", "mp3", "ogg", "flac", "m4a", "webm"]
 PluginIconMimeType = Literal["image/x-icon", "image/png"]
 ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max", "auto"]
 ResponseFormatMode = Literal["json_object", "json_schema", "none"]
+SlotContextMode = Literal["none", "server_session", "encrypted_client"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +58,10 @@ class LLMSlotSpec:
     supports_stream: bool = False
     supports_image: bool = False
     supports_audio: bool = False
+    context_mode: SlotContextMode = "none"
+    anti_rollback: bool = False
+    max_context_bytes: int | None = None
+    max_history_turns: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,6 +159,10 @@ class PluginContext:
     llm: LLMClientProtocol
     slot_configs: dict[str, dict[str, Any]] = field(default_factory=dict)
     plugin_dir: Path | None = None
+    slot_sessions: dict[str, SessionStoreProtocol] = field(default_factory=dict)
+
+    def slot_session(self, slot: str) -> SessionStoreProtocol:
+        return self.slot_sessions.get(slot, self.session_store)
 
 
 class GamePlugin(Protocol):

@@ -34,6 +34,8 @@ EDITABLE_RUNTIME_KEYS: tuple[str, ...] = (
     "admin_login_fail_window_seconds",
     "admin_login_lockout_seconds",
     "auth_ip_rpm_limit",
+    "default_max_context_bytes",
+    "default_max_context_history_turns",
 )
 
 EDITABLE_RUNTIME_KEY_SET: frozenset[str] = frozenset(EDITABLE_RUNTIME_KEYS)
