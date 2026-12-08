@@ -11,6 +11,7 @@ from steam_ai_gateway.models.risk import PlayerBan
 from steam_ai_gateway.repositories.player import PlayerRepository
 from steam_ai_gateway.repositories.risk import PlayerBanRepository
 from steam_ai_gateway.services.rate_limit import RateLimitService
+from steam_ai_gateway.services.token_store import PlayerTokenStore
 
 
 def _as_utc(dt: datetime) -> datetime:
@@ -33,6 +34,7 @@ class BanService:
         self._player_repo = PlayerRepository(session)
         self._ban_repo = PlayerBanRepository(session)
         self._rate_limiter = RateLimitService(redis_client, settings)
+        self._token_store = PlayerTokenStore(redis_client)
 
     async def ban_player(
         self,
@@ -79,6 +81,7 @@ class BanService:
             reason=reason,
             ttl_seconds=duration_seconds,
         )
+        await self._token_store.revoke_active_jti(app_id=app_id, steam_id=steam_id)
         return ban
 
     async def unban_player(self, *, app_id: int, steam_id: str) -> int:
@@ -132,6 +135,7 @@ class BanService:
                 reason=active_permanent.reason,
                 ttl_seconds=None,
             )
+            await self._token_store.revoke_active_jti(app_id=app_id, steam_id=steam_id)
             return target_player
 
         if target_player is not None and not target_player.is_active:
@@ -147,6 +151,7 @@ class BanService:
                 reason=temp_ban.reason,
                 ttl_seconds=ttl_seconds,
             )
+            await self._token_store.revoke_active_jti(app_id=app_id, steam_id=steam_id)
         else:
             await self._rate_limiter.remove_from_blacklist(app_id, steam_id)
         return target_player
@@ -161,6 +166,10 @@ class BanService:
                 player.steam_id,
                 reason="disabled_by_admin",
                 ttl_seconds=None,
+            )
+            await self._token_store.revoke_active_jti(
+                app_id=player.app_id,
+                steam_id=player.steam_id,
             )
             return player
 

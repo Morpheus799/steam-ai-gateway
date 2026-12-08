@@ -1,3 +1,4 @@
+from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from steam_ai_gateway.clients.steam import SteamClient
@@ -8,6 +9,7 @@ from steam_ai_gateway.plugins_core.registry import PluginRegistry
 from steam_ai_gateway.repositories.player import PlayerRepository
 from steam_ai_gateway.repositories.plugin import PluginConfigRepository
 from steam_ai_gateway.schemas.auth import SteamAuthRequest, SteamAuthResponse
+from steam_ai_gateway.services.token_store import PlayerTokenStore
 
 
 class AuthService:
@@ -17,11 +19,13 @@ class AuthService:
         steam_client: SteamClient,
         settings: Settings,
         plugin_registry: PluginRegistry,
+        redis_client: Redis,
     ) -> None:
         self._session = session
         self._steam_client = steam_client
         self._settings = settings
         self._plugin_registry = plugin_registry
+        self._token_store = PlayerTokenStore(redis_client)
         self._player_repo = PlayerRepository(session)
         self._plugin_repo = PluginConfigRepository(session)
 
@@ -81,10 +85,16 @@ class AuthService:
         ):
             raise ForbiddenError("Player is banned or disabled")
 
-        access_token, expires_in = create_access_token(
+        access_token, expires_in, token_jti = create_access_token(
             steam_id=steam_result.steam_id,
             app_id=payload.app_id,
             settings=self._settings,
+        )
+        await self._token_store.set_active_jti(
+            app_id=payload.app_id,
+            steam_id=steam_result.steam_id,
+            jti=token_jti,
+            ttl_seconds=expires_in,
         )
         return SteamAuthResponse(
             access_token=access_token,

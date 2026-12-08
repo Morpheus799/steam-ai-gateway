@@ -19,8 +19,12 @@ class RateLimitService:
         self._settings = settings
 
     @staticmethod
-    def _ban_key(app_id: int, steam_id: str) -> str:
+    def ban_key(app_id: int, steam_id: str) -> str:
         return f"gw:ban:{app_id}:{steam_id}"
+
+    @staticmethod
+    def _ban_key(app_id: int, steam_id: str) -> str:
+        return RateLimitService.ban_key(app_id, steam_id)
 
     @staticmethod
     def _cooldown_key(app_id: int, steam_id: str) -> str:

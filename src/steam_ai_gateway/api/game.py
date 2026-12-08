@@ -11,7 +11,7 @@ from pydantic import BaseModel, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import UploadFile
 
-from steam_ai_gateway.api.deps import CurrentPlayer, DbSession
+from steam_ai_gateway.api.deps import CurrentGamePlayer, DbSession
 from steam_ai_gateway.core.config import Settings
 from steam_ai_gateway.core.exceptions import GatewayError
 from steam_ai_gateway.core.media import (
@@ -21,6 +21,7 @@ from steam_ai_gateway.core.media import (
 )
 from steam_ai_gateway.services.gateway import GatewayService, _format_validation_error
 from steam_ai_gateway.services.rate_limit import RateLimitService
+from steam_ai_gateway.services.token_store import PlayerTokenStore
 
 logger = logging.getLogger(__name__)
 
@@ -167,7 +168,7 @@ async def _parse_game_request_payload(request: Request, settings: Settings) -> d
 async def invoke_game_plugin(
     plugin_name: str,
     request: Request,
-    current_player: CurrentPlayer,
+    current_player: CurrentGamePlayer,
     session: DbSession,
 ) -> Any:
     payload = await _parse_game_request_payload(request, request.app.state.settings)
@@ -200,60 +201,86 @@ async def invoke_game_plugin(
         incoming_contexts=incoming_contexts,
     )
 
+    token_store = PlayerTokenStore(request.app.state.redis_client)
+    track_stream_slot = not current_player.is_draining
+    if track_stream_slot:
+        await token_store.acquire_stream_slot(
+            app_id=current_player.app_id,
+            steam_id=current_player.steam_id,
+            jti=current_player.jti,
+            ttl_seconds=request.app.state.settings.jwt_expire_seconds,
+        )
+
     session_factory = request.app.state.session_factory
 
     async def event_stream() -> AsyncGenerator[str]:
-        async with session_factory() as stream_session:
-            stream_service = _build_gateway_service(request, stream_session)
-            try:
-                plugin, ctx = await stream_service.prepare_stream(
-                    plugin_name=plugin_name,
-                    player_claims=current_player,
-                    request_id=request_id,
-                    consume_rate_limit=False,
-                    incoming_contexts=incoming_contexts,
-                )
-                async for chunk in plugin.handle_stream(plugin_payload, ctx):
-                    yield _format_sse("delta", chunk)
-                context_updates = await stream_service.finalize_contexts(ctx)
-                done_payload: dict[str, Any] = {"request_id": request_id}
-                if context_updates:
-                    done_payload["contexts"] = context_updates
-                yield _format_sse("done", done_payload)
-            except asyncio.CancelledError:
-                raise
-            except ValidationError as exc:
-                yield _format_sse(
-                    "error",
-                    {
-                        "code": "VALIDATION_ERROR",
-                        "message": _format_validation_error(exc),
-                        "request_id": request_id,
-                    },
-                )
-            except GatewayError as exc:
-                yield _format_sse(
-                    "error",
-                    {
-                        "code": exc.code,
-                        "message": exc.message,
-                        "request_id": request_id,
-                    },
-                )
-            except Exception as exc:
-                logger.exception(
-                    "Unhandled streaming error for request_id=%s",
-                    request_id,
-                    exc_info=exc,
-                )
-                yield _format_sse(
-                    "error",
-                    {
-                        "code": "INTERNAL_ERROR",
-                        "message": "Internal server error",
-                        "request_id": request_id,
-                    },
-                )
+        try:
+            async with session_factory() as stream_session:
+                stream_service = _build_gateway_service(request, stream_session)
+                try:
+                    plugin, ctx = await stream_service.prepare_stream(
+                        plugin_name=plugin_name,
+                        player_claims=current_player,
+                        request_id=request_id,
+                        consume_rate_limit=False,
+                        incoming_contexts=incoming_contexts,
+                    )
+                    async for chunk in plugin.handle_stream(plugin_payload, ctx):
+                        yield _format_sse("delta", chunk)
+                    context_updates = await stream_service.finalize_contexts(ctx)
+                    done_payload: dict[str, Any] = {"request_id": request_id}
+                    if context_updates:
+                        done_payload["contexts"] = context_updates
+                    yield _format_sse("done", done_payload)
+                except asyncio.CancelledError:
+                    raise
+                except ValidationError as exc:
+                    yield _format_sse(
+                        "error",
+                        {
+                            "code": "VALIDATION_ERROR",
+                            "message": _format_validation_error(exc),
+                            "request_id": request_id,
+                        },
+                    )
+                except GatewayError as exc:
+                    yield _format_sse(
+                        "error",
+                        {
+                            "code": exc.code,
+                            "message": exc.message,
+                            "request_id": request_id,
+                        },
+                    )
+                except Exception as exc:
+                    logger.exception(
+                        "Unhandled streaming error for request_id=%s",
+                        request_id,
+                        exc_info=exc,
+                    )
+                    yield _format_sse(
+                        "error",
+                        {
+                            "code": "INTERNAL_ERROR",
+                            "message": "Internal server error",
+                            "request_id": request_id,
+                        },
+                    )
+        finally:
+            if track_stream_slot:
+                try:
+                    await asyncio.shield(
+                        token_store.release_stream_slot(
+                            app_id=current_player.app_id,
+                            steam_id=current_player.steam_id,
+                            jti=current_player.jti,
+                        )
+                    )
+                except Exception:
+                    logger.warning(
+                        "Failed to release stream slot for request_id=%s",
+                        request_id,
+                    )
 
     return StreamingResponse(
         event_stream(),
@@ -279,7 +306,7 @@ class SessionDeleteResponse(BaseModel):
 async def create_game_session(
     plugin_name: str,
     request: Request,
-    current_player: CurrentPlayer,
+    current_player: CurrentGamePlayer,
     session: DbSession,
     slot: str | None = None,
 ) -> SessionCreateResponse:
@@ -297,7 +324,7 @@ async def delete_game_session(
     plugin_name: str,
     session_id: str,
     request: Request,
-    current_player: CurrentPlayer,
+    current_player: CurrentGamePlayer,
     session: DbSession,
     slot: str | None = None,
 ) -> SessionDeleteResponse:

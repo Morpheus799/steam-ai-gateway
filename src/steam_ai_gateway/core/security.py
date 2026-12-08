@@ -10,6 +10,7 @@ import jwt
 from steam_ai_gateway.core.config import Settings
 from steam_ai_gateway.core.exceptions import AuthError
 
+PLAYER_JWT_AUDIENCE = "steam-ai-gateway-player"
 ADMIN_JWT_AUDIENCE = "steam-ai-gateway-admin"
 _PBKDF2_SCHEME = "pbkdf2_sha256"
 _PBKDF2_ITERATIONS = 600_000
@@ -53,8 +54,10 @@ def verify_admin_password(plain_password: str, encoded_hash: str) -> bool:
 class PlayerClaims:
     steam_id: str
     app_id: int
+    jti: str
     issued_at: datetime
     expires_at: datetime
+    is_draining: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,12 +67,21 @@ class AdminClaims:
     expires_at: datetime
 
 
-def create_access_token(steam_id: str, app_id: int, settings: Settings) -> tuple[str, int]:
+def create_access_token(
+    steam_id: str,
+    app_id: int,
+    settings: Settings,
+    *,
+    jti: str | None = None,
+) -> tuple[str, int, str]:
     now = datetime.now(tz=UTC)
     expires_at = now + timedelta(seconds=settings.jwt_expire_seconds)
+    token_jti = jti or secrets.token_hex(16)
     payload = {
         "sub": steam_id,
         "app_id": app_id,
+        "aud": PLAYER_JWT_AUDIENCE,
+        "jti": token_jti,
         "iat": int(now.timestamp()),
         "exp": int(expires_at.timestamp()),
     }
@@ -78,7 +90,7 @@ def create_access_token(steam_id: str, app_id: int, settings: Settings) -> tuple
         settings.jwt_secret_key.get_secret_value(),
         algorithm=settings.jwt_algorithm,
     )
-    return token, settings.jwt_expire_seconds
+    return token, settings.jwt_expire_seconds, token_jti
 
 
 def decode_access_token(token: str, settings: Settings) -> PlayerClaims:
@@ -87,7 +99,8 @@ def decode_access_token(token: str, settings: Settings) -> PlayerClaims:
             token,
             settings.jwt_secret_key.get_secret_value(),
             algorithms=[settings.jwt_algorithm],
-            options={"require": ["exp", "iat", "sub"]},
+            audience=PLAYER_JWT_AUDIENCE,
+            options={"require": ["exp", "iat", "sub", "aud", "jti"]},
         )
     except jwt.ExpiredSignatureError as exc:
         raise AuthError("Access token expired") from exc
@@ -99,6 +112,7 @@ def decode_access_token(token: str, settings: Settings) -> PlayerClaims:
 
     steam_id = payload.get("sub")
     app_id = payload.get("app_id")
+    jti = payload.get("jti")
     iat = payload.get("iat")
     exp = payload.get("exp")
 
@@ -106,12 +120,15 @@ def decode_access_token(token: str, settings: Settings) -> PlayerClaims:
         raise AuthError("Invalid token subject")
     if isinstance(app_id, bool) or not isinstance(app_id, int):
         raise AuthError("Invalid token app_id")
+    if not isinstance(jti, str) or not jti:
+        raise AuthError("Invalid token id")
     if not isinstance(iat, int) or not isinstance(exp, int):
         raise AuthError("Invalid token timestamps")
 
     return PlayerClaims(
         steam_id=steam_id,
         app_id=app_id,
+        jti=jti,
         issued_at=datetime.fromtimestamp(iat, tz=UTC),
         expires_at=datetime.fromtimestamp(exp, tz=UTC),
     )

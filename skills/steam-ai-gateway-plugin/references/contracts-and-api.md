@@ -104,7 +104,7 @@ Forbidden passthrough keys (rejected with HTTP `400 INVALID_LLM_PARAMETER`):
 
 ## 5. Game Client HTTP and SSE Protocol
 
-- **Steam auth**: `POST /api/auth/steam` with `{"app_id": 480, "ticket": "...", "plugin_name": "<name>"}` -> `{"access_token": "...", "token_type": "bearer", "expires_in": ...}`.
+- **Steam auth**: `POST /api/auth/steam` with `{"app_id": 480, "ticket": "...", "plugin_name": "<name>"}` -> `{"access_token": "...", "token_type": "bearer", "expires_in": ...}`. Player JWTs are single-active per `(app_id, steam_id)`: exchanging a new ticket supersedes the previous JWT immediately when idle; if an SSE stream started by the previous JWT is still in progress, only the first ticket exchange is permitted (additional exchanges during the same active stream return HTTP `409 STREAM_REFRESH_LIMIT`), the stream completes uninterrupted, and `/api/game/*` keeps accepting that previous JWT until the in-flight stream ends (after which it returns HTTP `401 AUTH_FAILED`).
 - **Invoke plugin**: `POST /api/game/<plugin_name>` with `Authorization: Bearer <token>`:
   - Accepts `application/json` or `multipart/form-data` (`payload` JSON field + `images`/`audios` file uploads).
   - For slots declaring `context_mode="encrypted_client"`: clients send `"_contexts": {"<slot>": "<v1.kid.blob>"}` at top level (stripped before plugin schema validation).
