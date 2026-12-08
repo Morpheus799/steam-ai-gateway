@@ -6,7 +6,7 @@
 
 ## 核心功能
 
-1. **Steam 身份鉴权与玩家隔离**：通过 Steam Web API（`ISteamUserAuth/AuthenticateUserTicket/v1/`）校验客户端票据与 `AppID` 所有权，按 `(app_id, steam_id)` 建档并签发短效玩家 JWT；本地调试支持 `AUTH_MOCK_MODE`（可配合 `AUTH_MOCK_ALLOWED_STEAM_IDS` 限定允许的模拟 SteamID）。
+1. **Steam 身份鉴权与玩家隔离**：通过 Steam Web API（`ISteamUserAuth/AuthenticateUserTicket/v1/`）校验客户端票据与 `AppID` 所有权，按 `(app_id, steam_id)` 建档并签发短效玩家 JWT；调试测试支持 `AUTH_MOCK_MODE` 与 `AUTH_MOCK_ALLOWED_STEAM_IDS`（`mock:<steam_id>` 票据限定于 `AppID=480`，可访问所有允许 `AppID=480` 且已启用的插件，同时在配置 `STEAM_WEB_API_KEY` 时不影响真实 Steam 票据校验）。
 2. **三协议多渠道路由与计费**：基于 `any-llm-sdk` 仅接入 `openai`、`anthropic`、`gemini` 三种上游协议。路由器按 `model_alias` 分组、按 `priority` 升序分层、层内按 `weight` 加权随机分发，支持 60 秒单渠道 RPM/TPM 滑窗限流、上游异常冷却、自动故障切换、参数自适应降级与缓存，并按渠道配置的每百万 Token 单价核算非流式与流式美元费用。
 3. **动态插件托管与安全热重载**：扫描 `plugins/` 目录下的 `.zip` 与 `.py` 插件，支持 SHA-256 增量重载、失败回滚、Zip 路径穿越与解压体积防护及插件图标缓存；向插件提供受控的 `ctx.llm`、`ctx.session_store`、`ctx.plugin_settings`、`BaseGamePlugin` 及通用 JSON 解析与清洗工具。
 4. **多模态输入校验**：`POST /api/game/{plugin_name}` 同时支持 `application/json`（Base64）与 `multipart/form-data`（文件上传），按槽位声明强制校验图片与音频的格式白名单、魔数头、数量与字节上限，并拒绝外部 URL。

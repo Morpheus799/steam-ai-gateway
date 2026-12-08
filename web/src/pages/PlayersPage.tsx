@@ -3,18 +3,21 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Ban,
   DollarSign,
+  ExternalLink,
+  FlaskConical,
   Loader2,
   Plus,
   RefreshCw,
   Search,
   ShieldCheck,
   ShieldOff,
+  User,
 } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { ActiveBadge } from '@/components/StatusBadges';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
+import { Button, buttonVariants } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { EmptyState, PaginationBar } from '@/components/ui/data-helpers';
 import {
@@ -48,6 +51,43 @@ const DURATION_PRESETS = [
   { label: '7 天', seconds: 604800 },
   { label: '30 天', seconds: 2592000 },
 ];
+
+function PlayerAvatar({
+  avatarUrl,
+  personaName,
+  steamId,
+  isMock,
+}: {
+  avatarUrl: string | null;
+  personaName: string | null;
+  steamId: string;
+  isMock: boolean;
+}) {
+  const [imgFailed, setImgFailed] = useState(false);
+
+  if (!isMock && avatarUrl && !imgFailed) {
+    return (
+      <img
+        src={avatarUrl}
+        alt={personaName || steamId}
+        referrerPolicy="no-referrer"
+        onError={() => setImgFailed(true)}
+        className="h-8 w-8 shrink-0 rounded-md border border-border bg-muted object-cover"
+      />
+    );
+  }
+  return (
+    <div
+      className={cn(
+        'flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-border',
+        isMock ? 'bg-amber-500/10 text-amber-500' : 'bg-muted text-muted-foreground',
+      )}
+      title={isMock ? '测试 SteamID（环境变量配置）' : 'Steam 头像暂不可用'}
+    >
+      {isMock ? <FlaskConical className="h-4 w-4" /> : <User className="h-4 w-4" />}
+    </div>
+  );
+}
 
 export function PlayersPage() {
   const queryClient = useQueryClient();
@@ -109,6 +149,20 @@ export function PlayersPage() {
       apiRequest<PaginatedResponse<PlayerItem>>(
         `/api/admin/players${buildQueryString(playerParams)}`,
       ),
+  });
+
+  const refreshProfilesMutation = useMutation({
+    mutationFn: () =>
+      apiRequest<PaginatedResponse<PlayerItem>>(
+        `/api/admin/players${buildQueryString({ ...playerParams, refresh_profiles: true })}`,
+      ),
+    onSuccess: (fresh) => {
+      queryClient.setQueryData(['players', playerParams], fresh);
+      toast.success('已从 Steam 服务端同步当前页玩家头像与昵称');
+    },
+    onError: (err) => {
+      toast.error(err instanceof ApiError ? err.message : '同步 Steam 资料失败');
+    },
   });
 
   const bansQuery = useQuery({
@@ -297,15 +351,34 @@ export function PlayersPage() {
                   <option value="created_at">按创建时间降序</option>
                 </NativeSelect>
               </div>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => playersQuery.refetch()}
-                disabled={playersQuery.isFetching}
-              >
-                <RefreshCw className={cn('h-3.5 w-3.5', playersQuery.isFetching && 'animate-spin')} />
-                刷新
-              </Button>
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => refreshProfilesMutation.mutate()}
+                  disabled={refreshProfilesMutation.isPending || playersQuery.isFetching}
+                  title="跳过 Redis 缓存并重新从 Steam 拉取当前页玩家头像与昵称"
+                >
+                  <RefreshCw
+                    className={cn(
+                      'h-3.5 w-3.5',
+                      refreshProfilesMutation.isPending && 'animate-spin',
+                    )}
+                  />
+                  刷新 Steam 资料
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => playersQuery.refetch()}
+                  disabled={playersQuery.isFetching}
+                >
+                  <RefreshCw
+                    className={cn('h-3.5 w-3.5', playersQuery.isFetching && 'animate-spin')}
+                  />
+                  刷新
+                </Button>
+              </div>
             </CardContent>
           </Card>
 
@@ -319,7 +392,7 @@ export function PlayersPage() {
                     <table className="w-full text-left text-xs">
                       <thead>
                         <tr className="border-b border-border bg-muted/30 text-muted-foreground">
-                          <th className="px-4 py-2.5 font-medium">AppID / SteamID</th>
+                          <th className="px-4 py-2.5 font-medium">玩家 / AppID / SteamID</th>
                           <th className="px-3 py-2.5 text-right font-medium">请求数</th>
                           <th className="px-3 py-2.5 text-right font-medium">累计 Token (入 / 出)</th>
                           <th className="px-3 py-2.5 font-medium">费用与额度进度</th>
@@ -337,9 +410,38 @@ export function PlayersPage() {
                           return (
                             <tr key={p.id} className="hover:bg-muted/30">
                               <td className="px-4 py-3">
-                                <div className="font-mono-num font-medium">{p.steam_id}</div>
-                                <div className="text-[11px] text-muted-foreground font-mono-num">
-                                  AppID {p.app_id}
+                                <div className="flex min-w-[220px] items-center gap-2.5">
+                                  <PlayerAvatar
+                                    key={p.steam_avatar_url ?? 'fallback'}
+                                    avatarUrl={p.steam_avatar_url}
+                                    personaName={p.steam_persona_name}
+                                    steamId={p.steam_id}
+                                    isMock={p.is_mock_player}
+                                  />
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-1.5">
+                                      <span
+                                        className={cn(
+                                          'truncate font-medium text-foreground',
+                                          !p.steam_persona_name && 'font-mono-num',
+                                        )}
+                                        title={p.steam_persona_name || p.steam_id}
+                                      >
+                                        {p.steam_persona_name || p.steam_id}
+                                      </span>
+                                      {p.is_mock_player ? (
+                                        <Badge
+                                          variant="outline"
+                                          className="shrink-0 px-1.5 py-0 text-[10px]"
+                                        >
+                                          测试账号
+                                        </Badge>
+                                      ) : null}
+                                    </div>
+                                    <div className="truncate text-[11px] text-muted-foreground font-mono-num">
+                                      {p.steam_persona_name ? `${p.steam_id} · ` : ''}AppID {p.app_id}
+                                    </div>
+                                  </div>
                                 </div>
                               </td>
                               <td className="px-3 py-3 text-right font-mono-num">
@@ -414,6 +516,18 @@ export function PlayersPage() {
                                     <Ban className="h-3.5 w-3.5" />
                                     封禁
                                   </Button>
+                                  {p.steam_profile_url ? (
+                                    <a
+                                      href={p.steam_profile_url}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      title={`打开 ${p.steam_persona_name || p.steam_id} 的 Steam 主页`}
+                                      className={buttonVariants({ variant: 'outline', size: 'sm' })}
+                                    >
+                                      <ExternalLink className="h-3.5 w-3.5" />
+                                      Steam 主页
+                                    </a>
+                                  ) : null}
                                 </div>
                               </td>
                             </tr>
@@ -581,6 +695,7 @@ export function PlayersPage() {
           <DialogHeader>
             <DialogTitle>调整玩家费用上限</DialogTitle>
             <DialogDescription className="font-mono-num">
+              {quotaTarget?.steam_persona_name ? `${quotaTarget.steam_persona_name} · ` : ''}
               AppID {quotaTarget?.app_id} · SteamID {quotaTarget?.steam_id}
             </DialogDescription>
           </DialogHeader>

@@ -746,7 +746,13 @@ export function SettingsPage() {
             <ReadonlyCell label="Debug 模式" value={data.readonly.debug ? 'true' : 'false'} />
             <ReadonlyCell
               label="Auth Mock"
-              value={data.readonly.auth_mock_mode ? 'enabled' : 'disabled'}
+              value={
+                data.readonly.auth_mock_mode
+                  ? data.readonly.auth_mock_allowed_steam_ids_count > 0
+                    ? `enabled (${data.readonly.auth_mock_allowed_steam_ids_count} 个测试 ID, 仅限 AppID 480)`
+                    : 'enabled (不限测试 ID, 仅限 AppID 480)'
+                  : 'disabled'
+              }
             />
             <ReadonlyCell
               label="LLM Mock"

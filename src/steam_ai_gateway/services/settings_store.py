@@ -253,6 +253,7 @@ class RuntimeSettingsService:
             "db_dialect": _db_dialect_label(settings.db_url),
             "redis_mode": "fakeredis" if settings.redis_use_fake else "redis",
             "auth_mock_mode": settings.auth_mock_mode,
+            "auth_mock_allowed_steam_ids_count": len(settings.auth_mock_allowed_steam_ids),
             "llm_mock_mode": settings.llm_mock_mode,
             "plugins_dir": settings.plugins_dir,
             "ui_base_path": settings.ui_base_path,

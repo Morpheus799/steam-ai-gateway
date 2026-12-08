@@ -9,6 +9,13 @@ from sqlalchemy.exc import IntegrityError
 
 from steam_ai_gateway.admin.views import mask_secret
 from steam_ai_gateway.api.deps import CurrentAdmin, DbSession
+from steam_ai_gateway.clients.steam import (
+    SteamPlayerProfile,
+    build_default_steam_profile_url,
+    is_mock_steam_id,
+    is_valid_steam_id64,
+)
+from steam_ai_gateway.core.config import Settings
 from steam_ai_gateway.core.exceptions import AuthError, GatewayError, NotFoundError
 from steam_ai_gateway.core.security import create_admin_access_token
 from steam_ai_gateway.models.player import Player
@@ -80,6 +87,7 @@ from steam_ai_gateway.services.settings_store import (
     RuntimeSettingsService,
     verify_current_admin_credentials,
 )
+from steam_ai_gateway.services.steam_profile import SteamProfileService
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
@@ -1043,14 +1051,55 @@ async def get_plugin_icon(
 # --- Players & Bans ---
 
 
+def _build_steam_profile_service(request: Request) -> SteamProfileService:
+    return SteamProfileService(
+        http_client=request.app.state.http_client,
+        redis_client=request.app.state.redis_client,
+        settings=request.app.state.settings,
+    )
+
+
+def _serialize_player(
+    player: Player,
+    settings: Settings,
+    profiles: dict[str, SteamPlayerProfile],
+) -> PlayerItemResponse:
+    mock_player = is_mock_steam_id(player.steam_id, settings)
+    valid_steam64 = not mock_player and is_valid_steam_id64(player.steam_id)
+    profile = profiles.get(player.steam_id) if valid_steam64 else None
+    profile_url = (
+        profile.profile_url if profile is not None and profile.profile_url else None
+    ) or (build_default_steam_profile_url(player.steam_id) if valid_steam64 else None)
+    return PlayerItemResponse(
+        id=player.id,
+        app_id=player.app_id,
+        steam_id=player.steam_id,
+        is_mock_player=mock_player,
+        steam_persona_name=profile.persona_name if profile is not None else None,
+        steam_avatar_url=profile.avatar_url if profile is not None else None,
+        steam_profile_url=profile_url,
+        total_requests=player.total_requests,
+        total_prompt_tokens=player.total_prompt_tokens,
+        total_completion_tokens=player.total_completion_tokens,
+        total_cost_usd=player.total_cost_usd,
+        quota_limit_usd=player.quota_limit_usd,
+        last_login_at=player.last_login_at,
+        is_active=player.is_active,
+        created_at=player.created_at,
+        updated_at=player.updated_at,
+    )
+
+
 @router.get("/players", response_model=PaginatedPlayersResponse)
 async def list_players(
     _admin: CurrentAdmin,
+    request: Request,
     session: DbSession,
     app_id: Annotated[int | None, Query(ge=1)] = None,
     steam_id: str | None = None,
     is_active: bool | None = None,
     sort_by: PlayerSortField = "total_cost_usd",
+    refresh_profiles: bool = False,
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> PaginatedPlayersResponse:
@@ -1076,8 +1125,13 @@ async def list_players(
         page=page,
         page_size=page_size,
     )
+    settings: Settings = request.app.state.settings
+    profiles = await _build_steam_profile_service(request).resolve_profiles(
+        [p.steam_id for p in players],
+        force_refresh=refresh_profiles,
+    )
     return PaginatedPlayersResponse(
-        items=[PlayerItemResponse.model_validate(p) for p in players],
+        items=[_serialize_player(p, settings, profiles) for p in players],
         total=total,
         page=page,
         page_size=page_size,
@@ -1108,7 +1162,9 @@ async def update_player(
         await session.commit()
 
     await session.refresh(player)
-    return PlayerItemResponse.model_validate(player)
+    settings: Settings = request.app.state.settings
+    profiles = await _build_steam_profile_service(request).resolve_profiles([player.steam_id])
+    return _serialize_player(player, settings, profiles)
 
 
 @router.get("/bans", response_model=PaginatedBansResponse)

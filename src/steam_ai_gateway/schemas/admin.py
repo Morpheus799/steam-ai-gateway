@@ -290,6 +290,10 @@ class PlayerItemResponse(BaseModel):
     id: int
     app_id: int
     steam_id: str
+    is_mock_player: bool = False
+    steam_persona_name: str | None = None
+    steam_avatar_url: str | None = None
+    steam_profile_url: str | None = None
     total_requests: int
     total_prompt_tokens: int
     total_completion_tokens: int
@@ -451,6 +455,7 @@ class ReadonlyRuntimeInfo(BaseModel):
     db_dialect: str
     redis_mode: str
     auth_mock_mode: bool
+    auth_mock_allowed_steam_ids_count: int
     llm_mock_mode: bool
     plugins_dir: str
     ui_base_path: str

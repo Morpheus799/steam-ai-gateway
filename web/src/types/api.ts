@@ -278,6 +278,10 @@ export interface PlayerItem {
   id: number;
   app_id: number;
   steam_id: string;
+  is_mock_player: boolean;
+  steam_persona_name: string | null;
+  steam_avatar_url: string | null;
+  steam_profile_url: string | null;
   total_requests: number;
   total_prompt_tokens: number;
   total_completion_tokens: number;
@@ -399,6 +403,7 @@ interface ReadonlyRuntimeInfo {
   db_dialect: string;
   redis_mode: string;
   auth_mock_mode: boolean;
+  auth_mock_allowed_steam_ids_count: number;
   llm_mock_mode: boolean;
   plugins_dir: string;
   ui_base_path: string;
