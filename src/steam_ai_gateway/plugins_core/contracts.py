@@ -3,11 +3,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
+from steam_ai_gateway.core.exceptions import GatewayError
+
 ImageMimeType = Literal["image/jpeg", "image/png", "image/webp", "image/gif"]
 ImageDetail = Literal["auto", "low", "high"]
 AudioFormat = Literal["wav", "mp3", "ogg", "flac", "m4a", "webm"]
 PluginIconMimeType = Literal["image/x-icon", "image/png"]
 ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max", "auto"]
+ResponseFormatMode = Literal["json_object", "json_schema", "none"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,9 +93,12 @@ class LLMClientProtocol(Protocol):
         *,
         player_input: str = "",
         response_format: dict[str, Any] | None = None,
+        response_schema: dict[str, Any] | None = None,
         reasoning_effort: ReasoningEffort | None = None,
         extra_body: dict[str, Any] | None = None,
         extra_headers: dict[str, str] | None = None,
+        adaptive_params: bool = False,
+        reset_param_cache: bool = False,
         **llm_kwargs: Any,
     ) -> LLMResult: ...
 
@@ -158,3 +164,19 @@ class GamePlugin(Protocol):
     def handle_stream(
         self, payload: dict[str, Any], ctx: PluginContext
     ) -> AsyncGenerator[dict[str, Any]]: ...
+
+
+class BaseGamePlugin:
+    """为非流式插件提供默认 handle_stream 实现的基类。"""
+
+    manifest: PluginManifest
+
+    async def handle_stream(
+        self, payload: dict[str, Any], ctx: PluginContext
+    ) -> AsyncGenerator[dict[str, Any]]:
+        raise GatewayError(
+            status_code=400,
+            code="STREAM_NOT_SUPPORTED",
+            message=f"Plugin '{self.manifest.name}' does not support streaming",
+        )
+        yield {}  # pragma: no cover

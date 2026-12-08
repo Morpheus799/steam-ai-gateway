@@ -39,6 +39,7 @@ from steam_ai_gateway.plugins_core.contracts import (
     ChatMessage,
     ImagePart,
     ReasoningEffort,
+    ResponseFormatMode,
     TextPart,
 )
 
@@ -55,6 +56,12 @@ class ChannelProbeResult:
     status_code: int | None = None
     preview: str = ""
     error: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class AdaptiveParamCapability:
+    allow_reasoning_none: bool = True
+    response_format_mode: ResponseFormatMode = "json_object"
 
 
 def _summarize_last_user_message(messages: list[ChatMessage]) -> tuple[str, str, int]:
@@ -101,13 +108,28 @@ class LLMRouterService:
         self._cooldown_until: dict[int, float] = {}
         self._rpm_window: dict[int, deque[float]] = {}
         self._tpm_window: dict[int, deque[tuple[float, int]]] = {}
+        self._param_capabilities: dict[tuple[int, str, str, str], AdaptiveParamCapability] = {}
 
     @property
     def channel_count(self) -> int:
         return self._channel_count
 
+    def get_param_capability(
+        self, key: tuple[int, str, str, str]
+    ) -> AdaptiveParamCapability | None:
+        return self._param_capabilities.get(key)
+
+    def set_param_capability(
+        self, key: tuple[int, str, str, str], capability: AdaptiveParamCapability
+    ) -> None:
+        self._param_capabilities[key] = capability
+
+    def clear_param_capability(self, key: tuple[int, str, str, str]) -> None:
+        self._param_capabilities.pop(key, None)
+
     async def aclose(self) -> None:
         self._providers_cache.clear()
+        self._param_capabilities.clear()
         if self._owns_client:
             await self._http_client.aclose()
         if self._owns_httpx2_client:
@@ -155,6 +177,7 @@ class LLMRouterService:
 
         self._channels_by_alias = grouped
         self._channel_count = count
+        self._param_capabilities.clear()
 
         for stale_key in list(self._providers_cache):
             if stale_key not in active_keys:

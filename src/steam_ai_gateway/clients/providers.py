@@ -52,7 +52,15 @@ RESERVED_LLM_KWARGS: frozenset[str] = frozenset(
 FORBIDDEN_EXTRA_HEADERS: frozenset[str] = frozenset(
     {"authorization", "x-api-key", "x-goog-api-key", "host"}
 )
-_PARAM_REJECTION_PATTERNS: tuple[str, ...] = (
+THINKING_PARAM_ERR_KEYWORDS: tuple[str, ...] = ("thinking", "reasoning")
+RESPONSE_FORMAT_ERR_KEYWORDS: tuple[str, ...] = (
+    "response_format",
+    "json_object",
+    "json_schema",
+    "structured_output",
+    "output_config",
+)
+GENERIC_PARAM_ERR_KEYWORDS: tuple[str, ...] = (
     "unknown field",
     "unrecognized",
     "extra_forbidden",
@@ -60,12 +68,11 @@ _PARAM_REJECTION_PATTERNS: tuple[str, ...] = (
     "additional properties",
     "unsupported parameter",
     "invalid parameter",
-    "reasoning_effort",
-    "thinking",
-    "response_format",
-    "json_object",
-    "json_schema",
-    "structured_output",
+)
+_PARAM_REJECTION_PATTERNS: tuple[str, ...] = (
+    *GENERIC_PARAM_ERR_KEYWORDS,
+    *THINKING_PARAM_ERR_KEYWORDS,
+    *RESPONSE_FORMAT_ERR_KEYWORDS,
 )
 
 

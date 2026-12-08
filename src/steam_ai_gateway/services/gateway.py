@@ -9,8 +9,18 @@ from pydantic import ValidationError
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from steam_ai_gateway.clients.llm import LLMRouterService
-from steam_ai_gateway.clients.providers import FORBIDDEN_EXTRA_HEADERS, RESERVED_LLM_KWARGS
+from steam_ai_gateway.clients.llm import (
+    AdaptiveParamCapability,
+    LLMCompletionOutput,
+    LLMRouterService,
+)
+from steam_ai_gateway.clients.providers import (
+    FORBIDDEN_EXTRA_HEADERS,
+    GENERIC_PARAM_ERR_KEYWORDS,
+    RESERVED_LLM_KWARGS,
+    RESPONSE_FORMAT_ERR_KEYWORDS,
+    THINKING_PARAM_ERR_KEYWORDS,
+)
 from steam_ai_gateway.core.config import Settings
 from steam_ai_gateway.core.exceptions import (
     ForbiddenError,
@@ -30,6 +40,7 @@ from steam_ai_gateway.plugins_core.contracts import (
     PluginContext,
     PluginManifest,
     ReasoningEffort,
+    ResponseFormatMode,
     SessionStoreProtocol,
 )
 from steam_ai_gateway.plugins_core.registry import PluginRegistry
@@ -365,6 +376,153 @@ class ScopedLLMClient:
             audio_count=audio_count,
         )
 
+    def _merge_settings_extra_body(
+        self,
+        slot: str,
+        explicit_extra_body: dict[str, Any] | None,
+    ) -> dict[str, Any] | None:
+        settings = self._config.plugin_settings or {}
+        merged: dict[str, Any] = {}
+        for candidate in (
+            settings.get("extra_body"),
+            settings.get(f"{slot}_extra_body"),
+            explicit_extra_body,
+        ):
+            if isinstance(candidate, dict):
+                merged.update(candidate)
+        return merged or None
+
+    async def _complete_adaptive(
+        self,
+        *,
+        slot: str,
+        binding: PluginLLMBinding,
+        messages: list[ChatMessage],
+        effective_schema: dict[str, Any] | None,
+        response_format: dict[str, Any] | None,
+        reasoning_effort: ReasoningEffort | None,
+        router_extras: dict[str, Any],
+        reset_param_cache: bool,
+    ) -> LLMCompletionOutput:
+        settings = self._config.plugin_settings or {}
+        disable_thinking = bool(settings.get("disable_thinking", reasoning_effort == "none"))
+        configured_rf_mode = str(settings.get("response_format_mode", "auto")).strip().lower()
+        cache_key = (
+            self._config.app_id,
+            self._config.plugin_name,
+            slot,
+            binding.model_alias,
+        )
+        if reset_param_cache:
+            self._llm_router.clear_param_capability(cache_key)
+
+        cached = self._llm_router.get_param_capability(cache_key)
+        allow_reasoning_none = (
+            disable_thinking
+            if cached is None
+            else (disable_thinking and cached.allow_reasoning_none)
+        )
+        rf_mode: ResponseFormatMode
+        if configured_rf_mode in ("json_object", "json_schema", "none"):
+            rf_mode = configured_rf_mode  # type: ignore[assignment]
+        elif cached is not None:
+            rf_mode = cached.response_format_mode
+        elif isinstance(response_format, dict) and response_format.get("type") == "json_schema":
+            rf_mode = "json_schema"
+        elif response_format is None and effective_schema is None:
+            rf_mode = "none"
+        else:
+            rf_mode = "json_object"
+
+        base_extras = {
+            k: v
+            for k, v in router_extras.items()
+            if k not in ("response_format", "reasoning_effort", "extra_body")
+        }
+        attempt_extra_body = (
+            dict(router_extras["extra_body"]) if "extra_body" in router_extras else None
+        )
+        if cached is not None and not cached.allow_reasoning_none and attempt_extra_body:
+            attempt_extra_body = {
+                k: v
+                for k, v in attempt_extra_body.items()
+                if k not in ("thinking", "reasoning_effort")
+            } or None
+
+        for _ in range(3):
+            call_extras = dict(base_extras)
+            if allow_reasoning_none:
+                call_extras["reasoning_effort"] = "none"
+            elif reasoning_effort is not None and reasoning_effort != "none":
+                call_extras["reasoning_effort"] = reasoning_effort
+
+            if rf_mode == "json_object":
+                call_extras["response_format"] = {"type": "json_object"}
+            elif rf_mode == "json_schema" and effective_schema is not None:
+                call_extras["response_format"] = {
+                    "type": "json_schema",
+                    "json_schema": effective_schema,
+                }
+            if attempt_extra_body:
+                call_extras["extra_body"] = dict(attempt_extra_body)
+
+            try:
+                output = await self._llm_router.complete(
+                    model_alias=binding.model_alias,
+                    messages=messages,
+                    temperature=binding.temperature,
+                    max_tokens=binding.max_tokens,
+                    response_schema=None,
+                    **call_extras,
+                )
+            except GatewayError as exc:
+                if exc.code != "UNSUPPORTED_LLM_PARAMETER":
+                    raise
+                err_lower = exc.message.lower()
+                mentions_thinking = any(k in err_lower for k in THINKING_PARAM_ERR_KEYWORDS)
+                mentions_rf = any(k in err_lower for k in RESPONSE_FORMAT_ERR_KEYWORDS)
+                mentions_generic = any(k in err_lower for k in GENERIC_PARAM_ERR_KEYWORDS)
+
+                if allow_reasoning_none and (
+                    mentions_thinking or (mentions_generic and not mentions_rf)
+                ):
+                    allow_reasoning_none = False
+                    if attempt_extra_body:
+                        attempt_extra_body = {
+                            k: v
+                            for k, v in attempt_extra_body.items()
+                            if k not in ("thinking", "reasoning_effort")
+                        } or None
+                    continue
+
+                if rf_mode != "none" and (mentions_rf or mentions_generic):
+                    if (
+                        rf_mode == "json_object"
+                        and effective_schema is not None
+                        and ("json_object" in err_lower or "json_schema" in err_lower)
+                    ):
+                        rf_mode = "json_schema"
+                    else:
+                        rf_mode = "none"
+                    continue
+
+                raise
+
+            self._llm_router.set_param_capability(
+                cache_key,
+                AdaptiveParamCapability(
+                    allow_reasoning_none=allow_reasoning_none,
+                    response_format_mode=rf_mode,
+                ),
+            )
+            return output
+
+        raise GatewayError(
+            status_code=502,
+            code="UPSTREAM_ERROR",
+            message="Failed to negotiate compatible LLM parameters",
+        )
+
     async def complete(
         self,
         slot: str,
@@ -372,15 +530,19 @@ class ScopedLLMClient:
         *,
         player_input: str = "",
         response_format: dict[str, Any] | None = None,
+        response_schema: dict[str, Any] | None = None,
         reasoning_effort: ReasoningEffort | None = None,
         extra_body: dict[str, Any] | None = None,
         extra_headers: dict[str, str] | None = None,
+        adaptive_params: bool = False,
+        reset_param_cache: bool = False,
         **llm_kwargs: Any,
     ) -> LLMResult:
+        merged_extra_body = self._merge_settings_extra_body(slot, extra_body)
         router_extras = self._validate_passthrough_params(
             response_format=response_format,
             reasoning_effort=reasoning_effort,
-            extra_body=extra_body,
+            extra_body=merged_extra_body,
             extra_headers=extra_headers,
             llm_kwargs=llm_kwargs,
         )
@@ -390,17 +552,32 @@ class ScopedLLMClient:
             player_input=player_input,
             stream=False,
         )
+        effective_schema = (
+            response_schema if response_schema is not None else binding.response_schema
+        )
         t0 = time.perf_counter()
         try:
             try:
-                output = await self._llm_router.complete(
-                    model_alias=binding.model_alias,
-                    messages=messages,
-                    temperature=binding.temperature,
-                    max_tokens=binding.max_tokens,
-                    response_schema=binding.response_schema,
-                    **router_extras,
-                )
+                if adaptive_params:
+                    output = await self._complete_adaptive(
+                        slot=slot,
+                        binding=binding,
+                        messages=messages,
+                        effective_schema=effective_schema,
+                        response_format=response_format,
+                        reasoning_effort=reasoning_effort,
+                        router_extras=router_extras,
+                        reset_param_cache=reset_param_cache,
+                    )
+                else:
+                    output = await self._llm_router.complete(
+                        model_alias=binding.model_alias,
+                        messages=messages,
+                        temperature=binding.temperature,
+                        max_tokens=binding.max_tokens,
+                        response_schema=effective_schema,
+                        **router_extras,
+                    )
             except UpstreamError:
                 await self._record_usage(
                     slot=slot,
@@ -458,10 +635,11 @@ class ScopedLLMClient:
         extra_headers: dict[str, str] | None = None,
         **llm_kwargs: Any,
     ) -> AsyncGenerator[str]:
+        merged_extra_body = self._merge_settings_extra_body(slot, extra_body)
         router_extras = self._validate_passthrough_params(
             response_format=response_format,
             reasoning_effort=reasoning_effort,
-            extra_body=extra_body,
+            extra_body=merged_extra_body,
             extra_headers=extra_headers,
             llm_kwargs=llm_kwargs,
         )

@@ -1,4 +1,5 @@
 from steam_ai_gateway.plugins_core.contracts import (
+    BaseGamePlugin,
     ChatMessage,
     GamePlugin,
     LLMClientProtocol,
@@ -7,11 +8,18 @@ from steam_ai_gateway.plugins_core.contracts import (
     NullSessionStore,
     PluginContext,
     PluginManifest,
+    ResponseFormatMode,
     SessionStoreProtocol,
 )
 from steam_ai_gateway.plugins_core.registry import PluginRegistry
+from steam_ai_gateway.plugins_core.utils import (
+    clean_single_line,
+    extract_json_object,
+    strip_code_fence,
+)
 
 __all__ = [
+    "BaseGamePlugin",
     "ChatMessage",
     "GamePlugin",
     "LLMClientProtocol",
@@ -21,5 +29,9 @@ __all__ = [
     "PluginContext",
     "PluginManifest",
     "PluginRegistry",
+    "ResponseFormatMode",
     "SessionStoreProtocol",
+    "clean_single_line",
+    "extract_json_object",
+    "strip_code_fence",
 ]
