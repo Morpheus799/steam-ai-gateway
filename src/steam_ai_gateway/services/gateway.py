@@ -866,11 +866,6 @@ class GatewayService:
                         if spec.max_context_bytes is not None
                         else self._settings.default_max_context_bytes
                     ),
-                    max_history_turns=(
-                        spec.max_history_turns
-                        if spec.max_history_turns is not None
-                        else self._settings.default_max_context_history_turns
-                    ),
                 )
                 slot_sessions[spec.slot] = store
                 stateful_stores.append(store)

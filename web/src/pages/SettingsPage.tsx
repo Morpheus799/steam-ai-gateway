@@ -54,7 +54,6 @@ const NUMERIC_PARAM_KEYS = [
   'admin_login_lockout_seconds',
   'auth_ip_rpm_limit',
   'default_max_context_bytes',
-  'default_max_context_history_turns',
 ] as const;
 
 type NumericParamKey = (typeof NUMERIC_PARAM_KEYS)[number];
@@ -471,16 +470,6 @@ export function SettingsPage() {
                 min={1024}
                 value={params.default_max_context_bytes}
                 onChange={(e) => setParam('default_max_context_bytes', e.target.value)}
-                className="font-mono-num"
-              />
-            </div>
-            <div className="space-y-1.5">
-              {renderFieldLabel('默认加密上下文最大历史轮数', 'default_max_context_history_turns')}
-              <Input
-                type="number"
-                min={1}
-                value={params.default_max_context_history_turns}
-                onChange={(e) => setParam('default_max_context_history_turns', e.target.value)}
                 className="font-mono-num"
               />
             </div>

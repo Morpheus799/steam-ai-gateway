@@ -119,25 +119,12 @@ class ContextCipher:
         slot_name: str,
         session_id: str,
         max_context_bytes: int,
-        max_history_turns: int | None,
     ) -> str:
-        trimmed = list(messages)
-        if max_history_turns is not None and max_history_turns > 0:
-            max_msgs = max_history_turns * 2
-            if len(trimmed) > max_msgs:
-                trimmed = trimmed[-max_msgs:]
-
-        def _encode(items: list[dict[str, str]]) -> bytes:
-            return json.dumps(
-                {"v": 1, "sid": session_id, "m": items},
-                ensure_ascii=False,
-                separators=(",", ":"),
-            ).encode("utf-8")
-
-        raw_json = _encode(trimmed)
-        while len(raw_json) > max_context_bytes and len(trimmed) > 1:
-            trimmed = trimmed[1:]
-            raw_json = _encode(trimmed)
+        raw_json = json.dumps(
+            {"v": 1, "sid": session_id, "m": list(messages)},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
         if len(raw_json) > max_context_bytes:
             raise GatewayError(
                 status_code=422,
@@ -292,7 +279,6 @@ class EncryptedSessionStore:
         incoming_blob: str | None,
         anti_rollback: bool,
         max_context_bytes: int,
-        max_history_turns: int | None,
     ) -> None:
         self._db = db_session
         self._settings = settings
@@ -305,7 +291,6 @@ class EncryptedSessionStore:
             self._incoming_blob = None
         self._anti_rollback = anti_rollback
         self._max_context_bytes = max(1024, max_context_bytes)
-        self._max_history_turns = max_history_turns
         self._cipher: ContextCipher | None = None
 
         self._active_session_id: str | None = None
@@ -395,10 +380,6 @@ class EncryptedSessionStore:
         await self._ensure_loaded(session_id)
         self._messages.append({"role": "user", "content": user_text})
         self._messages.append({"role": "assistant", "content": assistant_text})
-        if self._max_history_turns is not None and self._max_history_turns > 0:
-            max_msgs = self._max_history_turns * 2
-            if len(self._messages) > max_msgs:
-                self._messages = self._messages[-max_msgs:]
         self._mutated = True
         self._cleared = False
 
@@ -460,7 +441,6 @@ class EncryptedSessionStore:
             slot_name=self._slot_name,
             session_id=sid,
             max_context_bytes=self._max_context_bytes,
-            max_history_turns=self._max_history_turns,
         )
         if self._anti_rollback:
             new_hash = hash_context_blob(sealed)

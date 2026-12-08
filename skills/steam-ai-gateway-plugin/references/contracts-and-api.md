@@ -11,7 +11,8 @@
   - `default_reasoning_effort: ReasoningEffort | None = None` (applied by `ScopedLLMClient` when the plugin omits explicit `reasoning_effort`, and displayed on the WebUI slot card)
   - `context_mode: Literal["none", "server_session", "encrypted_client"] = "none"`
   - `anti_rollback: bool = False` (only for `encrypted_client`; persists `last_hash` + `prev_hash` per `(app_id, steam_id, plugin_name, slot, session_id)` in DB)
-  - `max_context_bytes: int | None = None` / `max_history_turns: int | None = None` (falls back to `settings.default_max_context_bytes` and `settings.default_max_context_history_turns`)
+  - `max_context_bytes: int | None = None` (falls back to `settings.default_max_context_bytes`; hard payload byte limit, never silently trims encrypted history)
+  - `max_history_turns: int | None = None` (optional per-slot sliding-window override for `server_session` slots only; ignored for `encrypted_client`, where plugins own history trimming via `replace_history`)
 - `BaseGamePlugin`: inherit when `supports_stream=False` to get default `handle_stream` raising `GatewayError(400, "STREAM_NOT_SUPPORTED", ...)`.
 
 ### Messages and Multimodal Parts

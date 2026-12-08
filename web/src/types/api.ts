@@ -386,7 +386,6 @@ interface EditableSystemSettings {
   admin_login_lockout_seconds: number;
   auth_ip_rpm_limit: number;
   default_max_context_bytes: number;
-  default_max_context_history_turns: number;
 }
 
 interface AdminAccountStatus {
@@ -440,7 +439,6 @@ export interface SystemSettingsUpdatePayload {
   admin_login_lockout_seconds?: number;
   auth_ip_rpm_limit?: number;
   default_max_context_bytes?: number;
-  default_max_context_history_turns?: number;
 }
 
 interface LockedIpItem {

@@ -438,7 +438,6 @@ class EditableSystemSettings(BaseModel):
     admin_login_lockout_seconds: int
     auth_ip_rpm_limit: int
     default_max_context_bytes: int
-    default_max_context_history_turns: int
 
 
 class AdminAccountStatus(BaseModel):
@@ -492,7 +491,6 @@ class SystemSettingsUpdateRequest(StrictRequestModel):
     admin_login_lockout_seconds: int | None = Field(default=None, ge=30, le=86400)
     auth_ip_rpm_limit: int | None = Field(default=None, ge=1, le=10000)
     default_max_context_bytes: int | None = Field(default=None, ge=1024)
-    default_max_context_history_turns: int | None = Field(default=None, ge=1)
 
 
 class LockedIpItemResponse(BaseModel):

@@ -638,24 +638,28 @@ function resolveSlotContextBadge(
   binding: PluginBindingItem,
 ): { label: string; variant: 'secondary' | 'outline'; title: string } {
   if (binding.context_mode === 'encrypted_client') {
-    const extras: string[] = [];
-    if (binding.max_context_bytes !== null) {
-      extras.push(`上限 ${formatByteSize(binding.max_context_bytes)}`);
-    }
-    if (binding.max_history_turns !== null) {
-      extras.push(`最多 ${binding.max_history_turns} 轮`);
-    }
+    const title =
+      binding.max_context_bytes !== null
+        ? `单次密文体积上限 ${formatByteSize(binding.max_context_bytes)}（不按轮数裁剪，历史由插件管理）`
+        : '使用全局默认单次密文体积上限（不按轮数裁剪，历史由插件管理）';
     return {
       label: `上下文：加密回传${binding.anti_rollback ? ' · 防回滚' : ''}`,
       variant: 'secondary',
-      title: extras.length > 0 ? extras.join('，') : '使用全局默认上下文上限',
+      title,
     };
   }
   if (binding.context_mode === 'server_session') {
+    const extras: string[] = [];
+    if (binding.max_context_bytes !== null) {
+      extras.push(`体积上限 ${formatByteSize(binding.max_context_bytes)}`);
+    }
+    if (binding.max_history_turns !== null) {
+      extras.push(`槽位滑窗 ${binding.max_history_turns} 轮`);
+    }
     return {
       label: '上下文：服务端会话',
       variant: 'secondary',
-      title: '由槽位清单声明的网关 Redis 服务端会话',
+      title: extras.length > 0 ? extras.join('，') : '由槽位清单声明的网关 Redis 服务端会话',
     };
   }
   return {

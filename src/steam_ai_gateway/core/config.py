@@ -30,7 +30,6 @@ class Settings(BaseSettings):
     jwt_expire_seconds: int = Field(default=1800, ge=60, le=86400)
     context_encryption_keys: Annotated[list[str], NoDecode] = Field(default_factory=list)
     default_max_context_bytes: int = Field(default=65_536, ge=1024)
-    default_max_context_history_turns: int = Field(default=20, ge=1)
     steam_api_base_url: str = "https://partner.steam-api.com"
     steam_web_api_key: SecretStr = SecretStr("")
     steam_api_timeout_seconds: float = Field(default=5.0, gt=0)
